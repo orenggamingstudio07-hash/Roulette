@@ -1,12 +1,16 @@
+import { casinoAudio } from './sound';
+
 /**
  * Live Dealer Voice Announcer using Web Speech API (speechSynthesis).
- * Handles Chrome/Edge speechSynthesis quirks (cancel->speak delay, resume on pause,
- * natural/online voice prioritization, and user-gesture unlock).
+ * Strictly prioritizes real-sounding neural/natural professional female voices
+ * (e.g. Sonia, Ava, Emma, Aria, Libby, Google UK English Female, Serena, Samantha)
+ * with warm, poised casino croupier pacing and studio mic cues.
  */
 class DealerVoice {
   constructor() {
     this.muted = false;
     this.selectedVoice = null;
+    this.isNeuralVoice = false;
     this.lastBetAcceptedAt = 0;
     this.pendingTimer = null;
     this.unlocked = false;
@@ -29,36 +33,79 @@ class DealerVoice {
       window.addEventListener('keydown', unlock, { passive: true });
 
       if ('speechSynthesis' in window) {
-        const pickVoice = () => {
-          const voices = window.speechSynthesis.getVoices() || [];
-          if (voices.length === 0) return;
-
-          // Strongly prefer natural neural voices (Edge Online Natural / Google)
-          const enVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('en'));
-          const pool = enVoices.length > 0 ? enVoices : voices;
-
-          const priorityMatchers = [
-            (v) => /natural/i.test(v.name) && /(aria|jenny|sonia|libby|emma|ava)/i.test(v.name),
-            (v) => /natural/i.test(v.name),
-            (v) => /google uk english female/i.test(v.name),
-            (v) => /google us english/i.test(v.name),
-            (v) => /(samantha|karen|serena|victoria|zira)/i.test(v.name),
-            (v) => /female/i.test(v.name),
-          ];
-
-          for (const matchFn of priorityMatchers) {
-            const found = pool.find(matchFn);
-            if (found) {
-              this.selectedVoice = found;
-              return;
-            }
-          }
-          this.selectedVoice = pool[0];
-        };
-        pickVoice();
-        window.speechSynthesis.onvoiceschanged = pickVoice;
+        const handleVoices = () => this._pickBestVoice();
+        handleVoices();
+        if (typeof window.speechSynthesis.addEventListener === 'function') {
+          window.speechSynthesis.addEventListener('voiceschanged', handleVoices);
+        } else {
+          window.speechSynthesis.onvoiceschanged = handleVoices;
+        }
       }
     }
+  }
+
+  _scoreVoice(v) {
+    const name = (v.name || '').toLowerCase();
+    const lang = (v.lang || '').toLowerCase();
+
+    if (!lang.startsWith('en')) return -2000;
+
+    let score = 0;
+
+    // Strictly reject male voices whenever any female voice is available
+    const isMale =
+      /\b(male|david|mark|ravi|ryan|brian|andrew|guy|daniel|oliver|arthur|george|thomas|liam|william|christopher|eric|roger|steffan|prabhat|connor|james|wayne|luke|mitchell|alex|fred|jorge)\b/.test(
+        name
+      );
+    if (isMale) score -= 500;
+
+    // Strongly reward natural / neural / studio / premium female voices
+    if (/natural|neural|online|wavenet|studio/.test(name)) score += 160;
+    if (/premium|enhanced/.test(name)) score += 95;
+
+    // Top-tier poised, warm female croupier voices (UK/US/Commonwealth)
+    if (/(sonia|ava multilingual|emma multilingual|ava|libby|aria|jenny)/.test(name)) score += 90;
+    if (/google uk english female/.test(name)) score += 85;
+    if (/(serena|kate|samantha|allison|victoria|clara|natasha|neerja|karen|moira|tessa)/.test(name)) {
+      score += 65;
+    }
+    if (/google us english/.test(name)) score += 55;
+    if (/(female|woman|heera|zira|hazel|susan|catherine)/.test(name)) score += 45;
+
+    // Prefer refined British/US casino diction
+    if (lang === 'en-gb' || lang === 'en_gb') score += 28;
+    else if (lang === 'en-us' || lang === 'en_us') score += 20;
+    else if (lang === 'en-in' || lang === 'en-au' || lang === 'en-ca') score += 12;
+
+    // Slight preference for older desktop voices only as fallback
+    if (/(espeak|compact)/.test(name)) score -= 60;
+    if (/(zira|heera)/.test(name)) score -= 10;
+    if (v.localService === false) score += 20;
+
+    return score;
+  }
+
+  _pickBestVoice() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length === 0) return;
+
+    const enVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('en'));
+    const pool = enVoices.length > 0 ? enVoices : voices;
+
+    let best = pool[0];
+    let bestScore = -Infinity;
+    for (const v of pool) {
+      const s = this._scoreVoice(v);
+      if (s > bestScore) {
+        bestScore = s;
+        best = v;
+      }
+    }
+
+    this.selectedVoice = best;
+    const n = (best?.name || '').toLowerCase();
+    this.isNeuralVoice = /natural|neural|online|wavenet|studio|premium|enhanced|google/.test(n);
   }
 
   setCaptionListener(cb) {
@@ -68,7 +115,10 @@ class DealerVoice {
   setMuted(muted) {
     this.muted = muted;
     if (muted) {
-      if (this.pendingTimer) clearTimeout(this.pendingTimer);
+      if (this.pendingTimer) {
+        clearTimeout(this.pendingTimer);
+        this.pendingTimer = null;
+      }
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -80,7 +130,7 @@ class DealerVoice {
     return window.speechSynthesis.speaking;
   }
 
-  speak(text, { interrupt = false, rate = 0.96, pitch = 1.02 } = {}) {
+  speak(text, { interrupt = false, rate = 0.95, pitchOffset = 0, cue = null } = {}) {
     if (this.onCaption) {
       this.onCaption(text);
     }
@@ -88,6 +138,19 @@ class DealerVoice {
     if (this.muted || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return;
     }
+
+    if (!this.selectedVoice) {
+      this._pickBestVoice();
+    }
+
+    if (cue) {
+      casinoAudio.playDealerCue(cue);
+    }
+
+    // Preserve natural timbre on neural female voices; smooth local desktop voices slightly
+    const basePitch = this.isNeuralVoice ? 1.0 : 0.96;
+    const finalPitch = Math.max(0.85, Math.min(1.12, basePitch + pitchOffset));
+    const finalRate = this.isNeuralVoice ? rate : Math.min(0.95, rate);
 
     const runSpeak = () => {
       try {
@@ -99,10 +162,10 @@ class DealerVoice {
         if (this.selectedVoice) {
           utter.voice = this.selectedVoice;
         }
-        utter.lang = this.selectedVoice?.lang || 'en-US';
-        utter.rate = rate;
-        utter.pitch = pitch;
-        utter.volume = 0.95;
+        utter.lang = this.selectedVoice?.lang || 'en-GB';
+        utter.rate = finalRate;
+        utter.pitch = finalPitch;
+        utter.volume = 1.0;
         synth.speak(utter);
       } catch {
         // Ignore speech synthesis errors on restricted browsers
@@ -120,59 +183,64 @@ class DealerVoice {
       } catch {
         // ignore
       }
-      // Small delay prevents Chromium from dropping an utterance queued synchronously after cancel()
-      this.pendingTimer = setTimeout(runSpeak, 55);
+      this.pendingTimer = setTimeout(runSpeak, cue ? 95 : 55);
+    } else if (cue) {
+      this.pendingTimer = setTimeout(runSpeak, 80);
     } else {
       runSpeak();
     }
   }
 
   announcePlaceBets() {
-    this.speak('Place your bets, please.', { interrupt: true, rate: 0.96 });
+    if (this.isSpeaking()) return;
+    this.speak('Place your bets, please.', { interrupt: false, rate: 0.95, cue: 'call' });
   }
 
   announceBetAccepted(secondsLeft) {
-    // Don't start a long phrase right before Bets Closed cuts it off
     if (typeof secondsLeft === 'number' && secondsLeft < 4) return;
     const now = Date.now();
     if (now - this.lastBetAcceptedAt < 5000) return;
     this.lastBetAcceptedAt = now;
-    this.speak('Thank you for placing your bets. Your bet is accepted.', {
+    this.speak('Bet accepted.', {
       interrupt: false,
-      rate: 0.98,
+      rate: 0.96,
     });
   }
 
   announceLastBets() {
-    // Avoid interrupting "Your bet is accepted" if it is still speaking
     if (this.isSpeaking()) return;
-    this.speak('Last bets, please.', { interrupt: false, rate: 1.0 });
+    this.speak('Last bets, please.', { interrupt: false, rate: 0.96 });
   }
 
   announceBetsClosed() {
-    this.speak('Bets are closed. No more bets.', { interrupt: true, rate: 0.95 });
+    this.speak('No more bets. Good luck.', {
+      interrupt: true,
+      rate: 0.94,
+      cue: 'call',
+    });
   }
 
   announceWinningNumber(pocket, color, totalPayout) {
     const spokenPocket =
-      pocket === '00' ? 'double zero' : pocket === '0' ? 'zero' : pocket;
+      pocket === '00' ? 'Double zero' : pocket === '0' ? 'Zero' : `Number ${pocket}`;
     const spokenColor = color ? color.toLowerCase() : '';
     const payoutNum = Number(totalPayout || 0);
 
     if (payoutNum > 0) {
       const formatted =
         Math.round(payoutNum) === payoutNum
-          ? String(Math.round(payoutNum))
+          ? Math.round(payoutNum).toLocaleString('en-US')
           : payoutNum.toFixed(2);
       this.speak(
-        `The winning number is ${spokenPocket}, ${spokenColor}. Congratulations, you win ${formatted} dollars!`,
-        { interrupt: true, rate: 0.95 }
+        `${spokenPocket}, ${spokenColor}! Congratulations, you win ${formatted} rupees!`,
+        { interrupt: true, rate: 0.94, pitchOffset: 0.02, cue: 'win' }
       );
     } else {
-      this.speak(
-        `The winning number is ${spokenPocket}, ${spokenColor}.`,
-        { interrupt: true, rate: 0.95 }
-      );
+      this.speak(`${spokenPocket}, ${spokenColor}.`, {
+        interrupt: true,
+        rate: 0.93,
+        cue: 'call',
+      });
     }
   }
 }

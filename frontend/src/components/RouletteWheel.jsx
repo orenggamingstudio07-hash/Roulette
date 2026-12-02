@@ -218,7 +218,7 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
       // Pocket well & 38 raised gold frets: scatter across multiple pockets before capture
       const ar = -(r - POCKET_REST_R) * 14.0 + (omega * omega * r - 30.0) * 0.012;
       vr += ar * dt;
-      vr *= Math.exp(-2.8 * dt);
+      vr *= Math.exp(-2.6 * dt);
       const rPrev = r;
       r += vr * dt;
 
@@ -235,7 +235,7 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
 
       const omegaRel = omega - omegaRotor;
       if (yOffset <= 0.01) {
-        omega -= 1.05 * omegaRel * dt;
+        omega -= 0.72 * omegaRel * dt;
       }
       theta += omega * dt;
 
@@ -247,48 +247,50 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
       if (Math.abs(inPocket) > fretLimit) {
         const curOmegaRel = omega - omegaRotor;
         const movingIntoWall = inPocket * curOmegaRel > 0;
-        if (yOffset > 0.048) {
+        if (yOffset > 0.042) {
           omega = omegaRotor + curOmegaRel * 0.96;
-        } else if (Math.abs(curOmegaRel) > 1.75) {
+        } else if (Math.abs(curOmegaRel) > 1.25) {
           if (fretCooldown <= 0) {
-            fretCooldown = 0.065;
-            vy = Math.max(vy, 0.80 + Math.min(0.32, Math.abs(curOmegaRel) * 0.06));
-            omega = omegaRotor + curOmegaRel * 0.82;
-            vr += pIdx % 2 === 0 ? -0.40 : 0.36;
+            fretCooldown = 0.045;
+            vy = Math.max(vy, 0.62 + Math.min(0.28, Math.abs(curOmegaRel) * 0.05));
+            omega = omegaRotor + curOmegaRel * 0.87;
+            vr += pIdx % 2 === 0 ? -0.35 : 0.32;
             fretHits.push({
               step: i,
               t: tNorm,
-              vol: Math.min(0.95, Math.abs(curOmegaRel) / 5),
+              kind: 'hop',
+              vol: Math.max(0.45, Math.min(1.0, Math.abs(curOmegaRel) / 4.2)),
             });
           }
         } else if (movingIntoWall) {
           const wallPos = Math.sign(inPocket) * fretLimit;
           theta = pIdx * SEG_ANGLE + wallPos - rotNext;
-          omega = omegaRotor - curOmegaRel * 0.50;
-          if (Math.abs(curOmegaRel) > 0.24) {
-            vy = Math.max(vy, Math.min(0.36, Math.abs(curOmegaRel) * 0.18));
+          omega = omegaRotor - curOmegaRel * 0.58;
+          if (Math.abs(curOmegaRel) > 0.18) {
+            vy = Math.max(vy, Math.min(0.36, Math.abs(curOmegaRel) * 0.22));
             vr += curOmegaRel > 0 ? -0.22 : 0.22;
             if (fretCooldown <= 0) {
               fretCooldown = 0.045;
               fretHits.push({
                 step: i,
                 t: tNorm,
-                vol: Math.min(0.70, Math.abs(curOmegaRel) / 3.5),
+                kind: 'rattle',
+                vol: Math.max(0.28, Math.min(0.8, Math.abs(curOmegaRel) / 2.2)),
               });
             }
           }
         }
       } else {
-        omega -= 2.4 * inPocket * dt;
+        omega -= 1.8 * inPocket * dt;
       }
 
       const curOmegaRel = Math.abs(omega - omegaRotor);
       if (
-        Math.abs(r - POCKET_REST_R) < 0.06 &&
-        Math.abs(vr) < 0.18 &&
-        yOffset < 0.014 &&
-        Math.abs(vy) < 0.12 &&
-        curOmegaRel < 0.22
+        Math.abs(r - POCKET_REST_R) < 0.05 &&
+        Math.abs(vr) < 0.16 &&
+        yOffset < 0.012 &&
+        Math.abs(vy) < 0.10 &&
+        curOmegaRel < 0.16
       ) {
         settled = true;
         settleStep = i;
@@ -620,7 +622,8 @@ export default function RouletteWheel({
           spin.nextDeflectorIdx < spin.deflectorHits.length &&
           idx0 >= spin.deflectorHits[spin.nextDeflectorIdx].step
         ) {
-          casinoAudio.playDeflectorClack(spin.deflectorHits[spin.nextDeflectorIdx].strength);
+          const hit = spin.deflectorHits[spin.nextDeflectorIdx];
+          casinoAudio.playDeflectorClack(hit.strength, spin.nextDeflectorIdx);
           spin.nextDeflectorIdx += 1;
         }
 
@@ -628,7 +631,8 @@ export default function RouletteWheel({
           spin.nextFretIdx < spin.fretHits.length &&
           idx0 >= spin.fretHits[spin.nextFretIdx].step
         ) {
-          casinoAudio.playFretBounce(spin.fretHits[spin.nextFretIdx].vol);
+          const hit = spin.fretHits[spin.nextFretIdx];
+          casinoAudio.playFretBounce(hit.vol, hit.kind, spin.nextFretIdx);
           spin.nextFretIdx += 1;
         }
 
@@ -741,7 +745,9 @@ export default function RouletteWheel({
     onViewChangeRef.current?.('3d');
 
     const duration = Math.max(2000, Math.min(11500, spinDurationMs || 8500));
-    casinoAudio.playWheelAndBallRoll(Math.max(1.5, duration / 1000 - 2.0));
+    casinoAudio.preloadCollisionSound();
+    casinoAudio.playBallLaunch();
+    casinoAudio.playWheelAndBallRoll(Math.max(1.5, (duration / 1000) * 0.62));
 
     const startRotY = s.rotY;
     const startBallAngle = ((s.ballAngle + (spinId % 7) * 0.55) % TWO_PI + TWO_PI) % TWO_PI;

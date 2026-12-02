@@ -181,7 +181,11 @@ export default function App() {
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </button>
             <a
-              href="http://localhost:5173"
+              href={
+                typeof window !== 'undefined'
+                  ? `${window.location.protocol}//${window.location.hostname}:5173`
+                  : 'http://localhost:5173'
+              }
               target="_blank"
               rel="noreferrer"
               className="flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-2 text-xs font-semibold text-slate-950 transition"

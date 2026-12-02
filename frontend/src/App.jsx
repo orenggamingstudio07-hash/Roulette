@@ -152,6 +152,7 @@ export default function App() {
     const timer = setTimeout(() => {
       setShowResultPopup(false);
       setActiveView('wide');
+      dealerVoice.announcePlaceBets();
     }, 3600);
     return () => clearTimeout(timer);
   }, [showResultPopup]);
@@ -296,10 +297,10 @@ export default function App() {
       setShowResultPopup(true);
       setBetsMap({});
       setBetStack([]);
-      if (Number(res.totalPayout) > 0) {
-        casinoAudio.playWinFanfare();
-      }
       dealerVoice.announceWinningNumber(res.winningPocket, res.pocketColor, res.totalPayout);
+      if (Number(res.totalPayout) > 0) {
+        setTimeout(() => casinoAudio.playWinFanfare(), 320);
+      }
       setPendingResult(null);
       loadData(usernameRef.current);
     }
@@ -329,6 +330,7 @@ export default function App() {
   };
 
   const toggleDrawer = (name) => {
+    casinoAudio.playChipClick();
     setActiveDrawer((prev) => (prev === name ? null : name));
   };
 
@@ -356,9 +358,9 @@ export default function App() {
           }
         >
           <RouletteWheel
-            spinning={spinning}
-            targetPocket={pendingResult?.winningPocket || lastResult?.winningPocket}
-            restingPocket={latestSpin?.winningPocket}
+            spinning={spinning && Boolean(pendingResult?.winningPocket)}
+            targetPocket={pendingResult?.winningPocket}
+            restingPocket={lastResult?.winningPocket || latestSpin?.winningPocket}
             spinId={spinId}
             spinDurationMs={8500}
             activeView={activeView}
@@ -562,18 +564,18 @@ export default function App() {
         {/* RESPONSIVE BOTTOM CONTROL BAR */}
         <div className="relative z-30 shrink-0 w-full flex flex-wrap md:flex-nowrap items-center justify-between gap-y-1.5 gap-x-1.5 sm:gap-3 pt-1 pb-0.5">
           {/* LEFT: 4 Dark Gold-Rimmed Round Utility Buttons */}
-          <div className="order-2 md:order-1 flex items-center gap-2 sm:gap-2.5">
+          <div className="order-2 md:order-1 flex-1 md:flex-initial md:mr-auto flex items-center justify-start gap-1 sm:gap-2 md:gap-2.5 min-w-0">
             {[
               {
                 id: 'info',
                 title: 'Table Info & Account',
-                icon: <span className="font-serif italic font-bold text-sm sm:text-base leading-none">i</span>,
+                icon: <span className="font-serif italic font-bold text-xs sm:text-base leading-none">i</span>,
               },
               {
                 id: 'racetrack',
                 title: 'Racetrack Call Bets',
                 icon: (
-                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                     <circle cx="5" cy="7" r="1.2" fill="currentColor" stroke="none" />
                     <line x1="9" y1="7" x2="19" y2="7" />
                     <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
@@ -587,7 +589,7 @@ export default function App() {
                 id: 'stats',
                 title: 'Statistics & History',
                 icon: (
-                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor">
+                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="currentColor">
                     <rect x="4" y="13" width="3.5" height="7" rx="0.8" />
                     <rect x="10.2" y="6" width="3.5" height="14" rx="0.8" />
                     <rect x="16.5" y="10" width="3.5" height="10" rx="0.8" />
@@ -597,7 +599,7 @@ export default function App() {
               {
                 id: 'favorites',
                 title: 'Favorite Bets',
-                icon: <Star className="w-4 h-4 fill-current" />,
+                icon: <Star className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />,
               },
             ].map((btn) => (
               <button
@@ -606,7 +608,7 @@ export default function App() {
                 onClick={() => toggleDrawer(btn.id)}
                 title={btn.title}
                 aria-label={btn.title}
-                className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full border flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition hover:scale-105 cursor-pointer ${
+                className={`w-[30px] h-[30px] sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full border flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition hover:scale-105 cursor-pointer shrink-0 ${
                   activeDrawer === btn.id
                     ? 'border-[#fde68a] bg-[#cfa854] text-slate-950'
                     : 'border-[#cfa854]/60 bg-[#111513]/90 hover:bg-[#1b221e] text-white'
@@ -670,15 +672,56 @@ export default function App() {
             </button>
           </div>
 
-          {/* RIGHT: Gold-Bordered Action Pill + Glowing Green SPIN Button */}
-          <div className="order-3 flex items-center gap-2 sm:gap-3 ml-auto md:ml-0">
-            <div className="flex items-center gap-1 rounded-full bg-black/65 border border-[#cfa854]/55 px-1.5 py-1 shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
+          {/* SPIN BUTTON: Centered Golden Royal centerpiece on mobile (< md), right-aligned emerald on desktop (md+) */}
+          <button
+            type="button"
+            onClick={handleManualSpin}
+            disabled={spinning}
+            title={spinning ? 'Wheel is spinning...' : 'Click to spin wheel'}
+            aria-label="Spin Wheel"
+            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
+              spinning
+                ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
+                : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+            }`}
+          >
+            <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
+              {spinning ? (
+                <path
+                  d="M24 8 A16 16 0 1 1 10.5 32.5"
+                  fill="none"
+                  stroke="#fde68a"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  className="animate-spin origin-center"
+                />
+              ) : (
+                <polygon
+                  points="16,10 38,24 16,38"
+                  className="fill-[#241503] md:fill-white drop-shadow-[0_1px_1px_rgba(255,248,200,0.45)] md:drop-shadow-none"
+                />
+              )}
+            </svg>
+            <span
+              className={`font-display md:font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${
+                spinning
+                  ? 'text-[#fde68a]'
+                  : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
+              }`}
+            >
+              {spinning ? 'LIVE' : 'SPIN'}
+            </span>
+          </button>
+
+          {/* RIGHT: Gold-Bordered Action Pill */}
+          <div className="order-4 md:order-3 flex-1 md:flex-initial md:ml-auto md:mr-2 flex items-center justify-end min-w-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 rounded-full bg-black/65 border border-[#cfa854]/55 px-1 py-0.5 sm:px-1.5 sm:py-1 shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
               <button
                 type="button"
                 onClick={handleDouble}
                 disabled={!bettingOpen || totalStake === 0}
                 title="Double all bets (2x)"
-                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-[#fde68a] disabled:opacity-40 font-mono-num text-[11px] font-bold flex items-center justify-center transition cursor-pointer"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-[#fde68a] disabled:opacity-40 font-mono-num text-[10px] sm:text-[11px] font-bold flex items-center justify-center transition cursor-pointer"
               >
                 2x
               </button>
@@ -687,60 +730,29 @@ export default function App() {
                 onClick={handleUndo}
                 disabled={!bettingOpen || betStack.length === 0}
                 title="Undo last chip"
-                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
               >
-                <Undo2 className="w-3.5 h-3.5" />
+                <Undo2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleClear}
                 disabled={!bettingOpen || totalStake === 0}
                 title="Clear all bets"
-                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleRebet}
                 disabled={!bettingOpen || !lastSpinBets}
                 title="Rebet previous spin"
-                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={handleManualSpin}
-              disabled={spinning}
-              title={spinning ? 'Wheel is spinning...' : 'Click to spin wheel'}
-              aria-label="Spin Wheel"
-              className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
-                spinning
-                  ? 'border-amber-400/60 bg-gradient-to-b from-[#253027] to-[#111712] opacity-75 cursor-wait scale-95 shadow-lg'
-                  : 'border-[#86efac] bg-gradient-to-b from-[#34d027] via-[#1ea117] to-[#0f6b0c] shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
-              }`}
-            >
-              <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
-                {spinning ? (
-                  <path
-                    d="M24 8 A16 16 0 1 1 10.5 32.5"
-                    fill="none"
-                    stroke="#bef264"
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                    className="animate-spin origin-center"
-                  />
-                ) : (
-                  <polygon points="16,10 38,24 16,38" fill="#ffffff" />
-                )}
-              </svg>
-              <span className="font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider text-white uppercase leading-none mt-0.5 drop-shadow">
-                {spinning ? 'LIVE' : 'SPIN'}
-              </span>
-            </button>
           </div>
         </div>
 

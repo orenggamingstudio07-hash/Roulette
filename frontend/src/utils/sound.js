@@ -1,8 +1,53 @@
+const COLLISION_SLICES = {
+  deflector: [
+    { offset: 0.53, dur: 0.115 },
+    { offset: 0.955, dur: 0.095 },
+  ],
+  hop: [
+    { offset: 1.055, dur: 0.13 },
+    { offset: 1.23, dur: 0.09 },
+    { offset: 1.335, dur: 0.095 },
+  ],
+  rattle: [
+    { offset: 0.68, dur: 0.1 },
+    { offset: 1.455, dur: 0.09 },
+    { offset: 1.56, dur: 0.12 },
+  ],
+};
+
 class CasinoAudio {
   constructor() {
     this.ctx = null;
-    this.muted = false;
+    this._muted = false;
     this.noiseBuffer = null;
+    this.collisionBuffer = null;
+    this.clickBuffer = null;
+    this.winBuffer = null;
+    this.launchBuffer = null;
+    this.soundsLoading = false;
+    this.activeSources = new Set();
+  }
+
+  get muted() {
+    return this._muted;
+  }
+
+  set muted(value) {
+    this._muted = Boolean(value);
+    if (this._muted) {
+      this._stopActiveAudio();
+    }
+  }
+
+  _stopActiveAudio() {
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+      } catch {
+        // ignore if already stopped
+      }
+    }
+    this.activeSources.clear();
   }
 
   _ensureCtx() {
@@ -29,10 +74,116 @@ class CasinoAudio {
       }
       this.noiseBuffer = buffer;
     }
+    if (
+      this.ctx &&
+      (!this.collisionBuffer || !this.clickBuffer || !this.winBuffer || !this.launchBuffer) &&
+      !this.soundsLoading
+    ) {
+      this.preloadCollisionSound();
+    }
     return this.ctx;
   }
 
+  _loadAudioBuffer(ctx, url) {
+    return fetch(url)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`Fetch failed: ${url}`))))
+      .then((buf) => ctx.decodeAudioData(buf));
+  }
+
+  preloadCollisionSound() {
+    if (typeof window === 'undefined' || this.soundsLoading) return;
+    if (this.collisionBuffer && this.clickBuffer && this.winBuffer && this.launchBuffer) return;
+
+    const ctx =
+      this.ctx ||
+      (() => {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) this.ctx = new AudioCtx();
+        return this.ctx;
+      })();
+    if (!ctx) return;
+
+    this.soundsLoading = true;
+    Promise.all([
+      this.collisionBuffer
+        ? Promise.resolve(this.collisionBuffer)
+        : this._loadAudioBuffer(ctx, '/audio/roulette-ball-collision.mp3').then((d) => {
+            this.collisionBuffer = d;
+          }),
+      this.clickBuffer
+        ? Promise.resolve(this.clickBuffer)
+        : this._loadAudioBuffer(ctx, '/audio/click-sound.mp3').then((d) => {
+            this.clickBuffer = d;
+          }),
+      this.winBuffer
+        ? Promise.resolve(this.winBuffer)
+        : this._loadAudioBuffer(ctx, '/audio/win-sound.m4a').then((d) => {
+            this.winBuffer = d;
+          }),
+      this.launchBuffer
+        ? Promise.resolve(this.launchBuffer)
+        : this._loadAudioBuffer(ctx, '/audio/ball-launch.m4a').then((d) => {
+            this.launchBuffer = d;
+          }),
+    ])
+      .catch(() => {
+        // Fallback synthesizers remain active if decode fails
+      })
+      .finally(() => {
+        this.soundsLoading = false;
+      });
+  }
+
+  _playBufferSlice(buffer, offsetSec, durSec, peakGain = 0.85) {
+    const ctx = this._ensureCtx();
+    if (!ctx || !buffer) return false;
+
+    const now = ctx.currentTime;
+    const safeOffset = Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.02)));
+    const safeDur = Math.max(0.03, Math.min(durSec, buffer.duration - safeOffset));
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.003);
+    gain.gain.setValueAtTime(peakGain, now + Math.max(0.005, safeDur - 0.015));
+    gain.gain.exponentialRampToValueAtTime(0.001, now + safeDur);
+
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+    };
+    src.start(now, safeOffset, safeDur);
+    return true;
+  }
+
+  /**
+   * Plays a recorded real-wheel ball collision slice matched to the exact impact event.
+   */
+  playCollisionHit(kind = 'hop', intensity = 0.85, hitIdx = 0) {
+    if (this.muted || typeof window === 'undefined') return;
+    const list = COLLISION_SLICES[kind] || COLLISION_SLICES.hop;
+    const slice = list[hitIdx % list.length];
+    const peakGain = Math.max(0.18, Math.min(0.95, 0.9 * intensity));
+    if (this._playBufferSlice(this.collisionBuffer, slice.offset, slice.dur, peakGain)) {
+      return;
+    }
+    if (kind === 'deflector') {
+      this._synthDeflectorClack(intensity);
+    } else {
+      this._synthFretBounce(intensity);
+    }
+  }
+
   playChipClick() {
+    // Active click transient in click-sound.mp3 starts at 0.122s and ends by 0.312s
+    if (this._playBufferSlice(this.clickBuffer, 0.122, 0.19, 0.72)) {
+      return;
+    }
     const ctx = this._ensureCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -126,12 +277,15 @@ class CasinoAudio {
   /**
    * Metallic/wood impact when ball strikes a chrome diamond deflector.
    */
-  playDeflectorClack(intensity = 1.0) {
+  playDeflectorClack(intensity = 1.0, hitIdx = 0) {
+    this.playCollisionHit('deflector', intensity, hitIdx);
+  }
+
+  _synthDeflectorClack(intensity = 1.0) {
     const ctx = this._ensureCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Metallic ring transient
     const metalOsc = ctx.createOscillator();
     const metalGain = ctx.createGain();
     metalOsc.type = 'triangle';
@@ -144,7 +298,6 @@ class CasinoAudio {
     metalOsc.start(now);
     metalOsc.stop(now + 0.045);
 
-    // Woody body knock
     const knockOsc = ctx.createOscillator();
     const knockGain = ctx.createGain();
     knockOsc.type = 'sine';
@@ -161,7 +314,11 @@ class CasinoAudio {
   /**
    * Single crisp metallic/wood fret bounce click triggered at exact simulated fret impacts.
    */
-  playFretBounce(intensity = 0.7) {
+  playFretBounce(intensity = 0.7, kind = 'hop', hitIdx = 0) {
+    this.playCollisionHit(kind, intensity, hitIdx);
+  }
+
+  _synthFretBounce(intensity = 0.7) {
     const ctx = this._ensureCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -233,17 +390,81 @@ class CasinoAudio {
     });
   }
 
+  /**
+   * Subtle luxury studio mic chime before authoritative dealer voice calls.
+   */
+  playDealerCue(type = 'call') {
+    const ctx = this._ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes =
+      type === 'win'
+        ? [
+            { freq: 392.0, delay: 0, dur: 0.28, gain: 0.055 },
+            { freq: 523.25, delay: 0.055, dur: 0.34, gain: 0.05 },
+          ]
+        : [
+            { freq: 293.66, delay: 0, dur: 0.2, gain: 0.045 },
+            { freq: 440.0, delay: 0.05, dur: 0.24, gain: 0.038 },
+          ];
+
+    notes.forEach(({ freq, delay, dur, gain: peak }) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + delay);
+      gain.gain.setValueAtTime(0.001, now + delay);
+      gain.gain.linearRampToValueAtTime(peak, now + delay + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    });
+  }
+
+  playBallLaunch() {
+    if (this.muted || typeof window === 'undefined') return;
+    // Active drop-to-track sound in ball-launch.m4a starts at 0.185s after leading silence
+    if (this._playBufferSlice(this.launchBuffer, 0.185, 1.48, 0.82)) {
+      return;
+    }
+    try {
+      const audio = new Audio('/audio/ball-launch.m4a');
+      audio.volume = 0.8;
+      audio.play().catch(() => {});
+    } catch {
+      // ignore playback restrictions
+    }
+  }
+
   playWinFanfare() {
+    if (this.muted || typeof window === 'undefined') return;
+    // Active winning audio in win-sound.m4a starts immediately (0.02s..1.75s)
+    if (this._playBufferSlice(this.winBuffer, 0.02, 1.85, 0.72)) {
+      return;
+    }
+
+    try {
+      const audio = new Audio('/audio/win-sound.m4a');
+      audio.volume = 0.7;
+      audio.play().catch(() => {});
+      return;
+    } catch {
+      // Fall through to synthesized fanfare if HTMLAudio fails
+    }
+
     const ctx = this._ensureCtx();
     if (!ctx) return;
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
-      const now = ctx.currentTime + idx * 0.08;
+      const now = ctx.currentTime + idx * 0.085;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now);
-      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.setValueAtTime(0.065, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
       osc.connect(gain);
       gain.connect(ctx.destination);
