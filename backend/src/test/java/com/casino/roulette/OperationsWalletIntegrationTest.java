@@ -96,6 +96,7 @@ class OperationsWalletIntegrationTest {
 
     @DynamicPropertySource
     static void registerProps(DynamicPropertyRegistry registry) {
+        registry.add("spring.mongodb.uri", () -> "mongodb://127.0.0.1:27017/roulette_test_db");
         registry.add("operations.wallet.base-url", () -> "http://127.0.0.1:" + mockOpsServer.getAddress().getPort());
         registry.add("operations.wallet.internal-key", () -> "test-secret-key");
     }

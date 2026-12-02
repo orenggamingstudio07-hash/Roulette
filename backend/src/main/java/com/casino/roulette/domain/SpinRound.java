@@ -1,64 +1,53 @@
 package com.casino.roulette.domain;
 
-import jakarta.persistence.*;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
+import org.springframework.data.mongodb.core.mapping.Document;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-@Entity
-@Table(name = "spin_rounds")
+@Document(collection = "spin_rounds")
 public class SpinRound {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
+    private String id;
 
-    @Column(nullable = false, unique = true)
+    @Indexed(unique = true)
     private long roundNumber;
 
-    @Column(nullable = false, length = 4)
     private String winningPocket;
 
-    @Column(nullable = false)
     private int wheelIndex;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 10)
     private PocketColor pocketColor;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal totalBetAmount;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal totalPayoutAmount;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal netHouseProfit;
 
-    @Column(nullable = false, length = 128)
     private String serverSeed;
 
-    @Column(nullable = false, length = 128)
     private String serverSeedHash;
 
-    @Column(nullable = false, length = 128)
     private String clientSeed;
 
-    @Column(nullable = false)
     private long nonce;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "player_id", nullable = false)
-    private Player player;
+    private String playerId;
 
-    @OneToMany(mappedBy = "round", cascade = CascadeType.ALL, orphanRemoval = true)
+    private String playerUsername;
+
     private List<BetRecord> bets = new ArrayList<>();
 
-    @Column(nullable = false)
     private Instant createdAt = Instant.now();
 
-    public Long getId() { return id; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
     public long getRoundNumber() { return roundNumber; }
     public void setRoundNumber(long roundNumber) { this.roundNumber = roundNumber; }
     public String getWinningPocket() { return winningPocket; }
@@ -81,12 +70,14 @@ public class SpinRound {
     public void setClientSeed(String clientSeed) { this.clientSeed = clientSeed; }
     public long getNonce() { return nonce; }
     public void setNonce(long nonce) { this.nonce = nonce; }
-    public Player getPlayer() { return player; }
-    public void setPlayer(Player player) { this.player = player; }
+    public String getPlayerId() { return playerId; }
+    public void setPlayerId(String playerId) { this.playerId = playerId; }
+    public String getPlayerUsername() { return playerUsername; }
+    public void setPlayerUsername(String playerUsername) { this.playerUsername = playerUsername; }
     public List<BetRecord> getBets() { return bets; }
+    public void setBets(List<BetRecord> bets) { this.bets = bets; }
     public void addBet(BetRecord bet) {
         bets.add(bet);
-        bet.setRound(this);
     }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

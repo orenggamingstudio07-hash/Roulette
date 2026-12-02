@@ -31,7 +31,7 @@ public final class AdminDtos {
     ) {}
 
     public record BetDetailDto(
-            Long id,
+            String id,
             BetType betType,
             String numbersCsv,
             BigDecimal stake,
@@ -40,7 +40,7 @@ public final class AdminDtos {
     ) {}
 
     public record RoundSummaryDto(
-            Long id,
+            String id,
             long roundNumber,
             String username,
             String winningPocket,

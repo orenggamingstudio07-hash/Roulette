@@ -2,25 +2,14 @@ package com.casino.roulette.repository;
 
 import com.casino.roulette.domain.SpinRound;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.mongodb.repository.MongoRepository;
 
-import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 
-public interface SpinRoundRepository extends JpaRepository<SpinRound, Long> {
+public interface SpinRoundRepository extends MongoRepository<SpinRound, String>, SpinRoundRepositoryCustom {
 
     List<SpinRound> findAllByOrderByRoundNumberDesc(Pageable pageable);
 
-    @Query("SELECT COALESCE(MAX(r.roundNumber), 0) FROM SpinRound r")
-    long findMaxRoundNumber();
-
-    @Query("SELECT COALESCE(SUM(r.totalBetAmount), 0) FROM SpinRound r")
-    BigDecimal sumTotalBetAmount();
-
-    @Query("SELECT COALESCE(SUM(r.totalPayoutAmount), 0) FROM SpinRound r")
-    BigDecimal sumTotalPayoutAmount();
-
-    @Query("SELECT COALESCE(SUM(r.netHouseProfit), 0) FROM SpinRound r")
-    BigDecimal sumNetHouseProfit();
+    Optional<SpinRound> findTopByOrderByRoundNumberDesc();
 }

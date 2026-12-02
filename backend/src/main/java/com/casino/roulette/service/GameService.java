@@ -9,7 +9,6 @@ import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -46,8 +45,7 @@ public class GameService {
         this.operationsWalletClient = operationsWalletClient;
     }
 
-    @Transactional
-    public GameStateResponse getGameState() {
+    public synchronized GameStateResponse getGameState() {
         TableConfig config = getOrCreateConfigForUpdate();
         Instant now = Instant.now();
 
@@ -146,7 +144,6 @@ public class GameService {
         );
     }
 
-    @Transactional
     public PlayerDto bootOperatorSession(SessionBootRequest request) {
         BigDecimal authoritativeBalance = operationsWalletClient.fetchBalance(
                 request.token().trim(),
@@ -180,7 +177,6 @@ public class GameService {
         );
     }
 
-    @Transactional
     public PlayerDto getOrCreatePlayer(String username) {
         String normalized = username.trim().toLowerCase(Locale.ROOT);
         Player player = playerRepository.findByUsername(normalized)
@@ -194,7 +190,6 @@ public class GameService {
         return toPlayerDto(player);
     }
 
-    @Transactional
     public PlayerDto topUpPlayer(String username, TopUpRequest request) {
         String normalized = username.trim().toLowerCase(Locale.ROOT);
         Player player = playerRepository.findByUsername(normalized)
@@ -206,8 +201,7 @@ public class GameService {
         return toPlayerDto(playerRepository.save(player));
     }
 
-    @Transactional
-    public SpinResponse spin(SpinRequest request) {
+    public synchronized SpinResponse spin(SpinRequest request) {
         TableConfig config = getOrCreateConfigForUpdate();
         if (!config.isTableOpen()) {
             throw new IllegalStateException("Table is currently closed for maintenance by Admin");
@@ -322,7 +316,8 @@ public class GameService {
         round.setServerSeedHash(serverSeedHash);
         round.setClientSeed(clientSeed);
         round.setNonce(nonce);
-        round.setPlayer(player);
+        round.setPlayerId(player.getId());
+        round.setPlayerUsername(player.getUsername());
 
         for (ValidatedBet vb : validatedBets) {
             boolean won = vb.numbers().contains(winningPocket);
@@ -436,7 +431,7 @@ public class GameService {
         }
     }
 
-    private SpinResponse loadSpinResponseById(Long roundId, TableConfig config) {
+    private SpinResponse loadSpinResponseById(String roundId, TableConfig config) {
         if (roundId == null) return null;
         return spinRoundRepository.findById(roundId).map(r -> {
             List<BetSettlement> settlements = r.getBets().stream()
@@ -448,6 +443,9 @@ public class GameService {
                             b.isWon()
                     ))
                     .toList();
+            BigDecimal currentBalance = r.getPlayerId() == null
+                    ? BigDecimal.ZERO
+                    : playerRepository.findById(r.getPlayerId()).map(Player::getBalance).orElse(BigDecimal.ZERO);
             return new SpinResponse(
                     r.getRoundNumber(),
                     r.getWinningPocket(),
@@ -456,7 +454,7 @@ public class GameService {
                     r.getTotalBetAmount(),
                     r.getTotalPayoutAmount(),
                     r.getTotalPayoutAmount().subtract(r.getTotalBetAmount()).setScale(2, RoundingMode.HALF_UP),
-                    r.getPlayer().getBalance(),
+                    currentBalance,
                     settlements,
                     r.getServerSeed(),
                     r.getServerSeedHash(),
@@ -483,7 +481,6 @@ public class GameService {
         );
     }
 
-    @Transactional(readOnly = true)
     public List<RecentSpinDto> getHistory(int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
         return spinRoundRepository.findAllByOrderByRoundNumberDesc(PageRequest.of(0, safeLimit)).stream()
@@ -499,8 +496,9 @@ public class GameService {
     }
 
     private TableConfig getOrCreateConfig() {
-        return tableConfigRepository.findById(1L).orElseGet(() -> {
+        return tableConfigRepository.findById(TableConfig.SINGLETON_ID).orElseGet(() -> {
             TableConfig tc = new TableConfig();
+            tc.setId(TableConfig.SINGLETON_ID);
             String seed = rng.generateServerSeed();
             tc.setCurrentServerSeed(seed);
             tc.setCurrentServerSeedHash(rng.sha256(seed));
@@ -509,7 +507,7 @@ public class GameService {
     }
 
     private TableConfig getOrCreateConfigForUpdate() {
-        return tableConfigRepository.findSingletonForUpdate().orElseGet(this::getOrCreateConfig);
+        return getOrCreateConfig();
     }
 
     public static TableConfigDto toConfigDto(TableConfig config) {

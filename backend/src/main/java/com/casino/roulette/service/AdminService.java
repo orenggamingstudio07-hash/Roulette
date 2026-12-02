@@ -13,7 +13,6 @@ import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -37,7 +36,6 @@ public class AdminService {
         this.tableConfigRepository = tableConfigRepository;
     }
 
-    @Transactional(readOnly = true)
     public DashboardStatsResponse getDashboardStats() {
         long totalSpins = spinRoundRepository.count();
         BigDecimal totalWagered = spinRoundRepository.sumTotalBetAmount();
@@ -92,7 +90,6 @@ public class AdminService {
         );
     }
 
-    @Transactional(readOnly = true)
     public List<RoundSummaryDto> getRounds(int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         return spinRoundRepository.findAllByOrderByRoundNumberDesc(PageRequest.of(0, safeLimit)).stream()
@@ -100,16 +97,14 @@ public class AdminService {
                 .toList();
     }
 
-    @Transactional(readOnly = true)
     public List<PlayerDto> getPlayers() {
         return playerRepository.findAll().stream()
-                .sorted(Comparator.comparing(Player::getId))
+                .sorted(Comparator.comparing(Player::getCreatedAt))
                 .map(GameService::toPlayerDto)
                 .toList();
     }
 
-    @Transactional
-    public PlayerDto updatePlayer(Long playerId, PlayerUpdateRequest req) {
+    public PlayerDto updatePlayer(String playerId, PlayerUpdateRequest req) {
         Player player = playerRepository.findById(playerId)
                 .orElseThrow(() -> new NoSuchElementException("Player not found: " + playerId));
 
@@ -127,14 +122,12 @@ public class AdminService {
         return GameService.toPlayerDto(playerRepository.save(player));
     }
 
-    @Transactional(readOnly = true)
     public TableConfigDto getTableConfig() {
-        TableConfig config = tableConfigRepository.findById(1L)
+        TableConfig config = tableConfigRepository.findById(TableConfig.SINGLETON_ID)
                 .orElseThrow(() -> new NoSuchElementException("Table config not initialized"));
         return GameService.toConfigDto(config);
     }
 
-    @Transactional
     public TableConfigDto updateTableConfig(TableConfigUpdateRequest req) {
         if (req.minBet().compareTo(req.maxBet()) > 0) {
             throw new IllegalArgumentException("Minimum bet cannot exceed maximum bet");
@@ -143,7 +136,7 @@ public class AdminService {
             throw new IllegalArgumentException("Max straight-up bet cannot exceed table max bet");
         }
 
-        TableConfig config = tableConfigRepository.findById(1L)
+        TableConfig config = tableConfigRepository.findById(TableConfig.SINGLETON_ID)
                 .orElseThrow(() -> new NoSuchElementException("Table config not initialized"));
         config.setTableName(req.tableName().trim());
         config.setMinBet(req.minBet().setScale(2, RoundingMode.HALF_UP));
@@ -171,7 +164,7 @@ public class AdminService {
         return new RoundSummaryDto(
                 r.getId(),
                 r.getRoundNumber(),
-                r.getPlayer().getUsername(),
+                r.getPlayerUsername(),
                 r.getWinningPocket(),
                 r.getPocketColor(),
                 r.getTotalBetAmount(),

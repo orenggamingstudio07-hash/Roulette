@@ -1,40 +1,35 @@
 package com.casino.roulette.domain;
 
-import jakarta.persistence.*;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
+import org.springframework.data.mongodb.core.mapping.Document;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 
-@Entity
-@Table(name = "players")
+@Document(collection = "players")
 public class Player {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
+    private String id;
 
-    @Column(nullable = false, unique = true, length = 64)
+    @Indexed(unique = true)
     private String username;
 
-    @Column(nullable = false, length = 80)
     private String displayName;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal balance = BigDecimal.ZERO;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal totalWagered = BigDecimal.ZERO;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal totalWon = BigDecimal.ZERO;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
     private PlayerStatus status = PlayerStatus.ACTIVE;
 
-    @Column(nullable = false)
     private Instant createdAt = Instant.now();
 
-    public Long getId() { return id; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
     public String getUsername() { return username; }
     public void setUsername(String username) { this.username = username; }
     public String getDisplayName() { return displayName; }

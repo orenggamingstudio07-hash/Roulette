@@ -132,7 +132,7 @@ public final class GameDtos {
     ) {}
 
     public record PlayerDto(
-            Long id,
+            String id,
             String username,
             String displayName,
             BigDecimal balance,

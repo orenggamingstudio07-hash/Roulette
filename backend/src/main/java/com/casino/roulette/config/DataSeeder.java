@@ -38,7 +38,7 @@ public class DataSeeder implements CommandLineRunner {
     public void run(String... args) {
         if (tableConfigRepository.count() == 0) {
             TableConfig config = new TableConfig();
-            config.setId(1L);
+            config.setId(TableConfig.SINGLETON_ID);
             config.setTableName("Monte Carlo VIP American Roulette");
             config.setMinBet(new BigDecimal("1.00"));
             config.setMaxBet(new BigDecimal("5000.00"));
@@ -58,10 +58,9 @@ public class DataSeeder implements CommandLineRunner {
             Player vip = createPlayer("vip_player", "Monte Carlo VIP", "10000.00", "2450.00", "2280.00");
             Player highRoller = createPlayer("alex_mercer", "Alex Mercer", "25000.00", "8200.00", "7650.00");
             Player guest = createPlayer("elena_v", "Elena Vance", "5000.00", "1100.00", "980.00");
-            playerRepository.saveAll(List.of(vip, highRoller, guest));
+            List<Player> players = playerRepository.saveAll(List.of(vip, highRoller, guest));
 
             // Seed 15 realistic historical rounds for immediate charts & marquee
-            List<Player> players = List.of(vip, highRoller, guest);
             for (int i = 1; i <= 15; i++) {
                 String serverSeed = rng.generateServerSeed();
                 String hash = rng.sha256(serverSeed);
@@ -87,7 +86,8 @@ public class DataSeeder implements CommandLineRunner {
                 round.setServerSeedHash(hash);
                 round.setClientSeed(clientSeed);
                 round.setNonce(i);
-                round.setPlayer(p);
+                round.setPlayerId(p.getId());
+                round.setPlayerUsername(p.getUsername());
                 round.setCreatedAt(Instant.now().minus(16L - i, ChronoUnit.MINUTES));
 
                 BetRecord bet = new BetRecord();

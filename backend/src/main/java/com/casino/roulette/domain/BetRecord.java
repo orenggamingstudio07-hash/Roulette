@@ -1,43 +1,27 @@
 package com.casino.roulette.domain;
 
-import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.UUID;
 
-@Entity
-@Table(name = "bet_records")
 public class BetRecord {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
+    private String id = UUID.randomUUID().toString();
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "round_id", nullable = false)
-    private SpinRound round;
-
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
     private BetType betType;
 
-    @Column(nullable = false, length = 256)
     private String numbersCsv;
 
-    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal stake;
 
-    @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal payout;
 
-    @Column(nullable = false)
     private boolean won;
 
-    @Column(nullable = false)
     private Instant createdAt = Instant.now();
 
-    public Long getId() { return id; }
-    public SpinRound getRound() { return round; }
-    public void setRound(SpinRound round) { this.round = round; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
     public BetType getBetType() { return betType; }
     public void setBetType(BetType betType) { this.betType = betType; }
     public String getNumbersCsv() { return numbersCsv; }

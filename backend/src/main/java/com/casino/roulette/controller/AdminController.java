@@ -35,7 +35,7 @@ public class AdminController {
     }
 
     @PatchMapping("/players/{id}")
-    public PlayerDto updatePlayer(@PathVariable Long id, @RequestBody PlayerUpdateRequest request) {
+    public PlayerDto updatePlayer(@PathVariable String id, @RequestBody PlayerUpdateRequest request) {
         return adminService.updatePlayer(id, request);
     }
 

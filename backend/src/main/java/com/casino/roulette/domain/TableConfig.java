@@ -1,58 +1,49 @@
 package com.casino.roulette.domain;
 
-import jakarta.persistence.*;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.mapping.Document;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 
-@Entity
-@Table(name = "table_config")
+@Document(collection = "table_config")
 public class TableConfig {
 
-    @Id
-    private Long id = 1L;
+    public static final String SINGLETON_ID = "1";
 
-    @Column(nullable = false, length = 100)
+    @Id
+    private String id = SINGLETON_ID;
+
     private String tableName = "Monte Carlo VIP American Roulette";
 
-    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal minBet = new BigDecimal("1.00");
 
-    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal maxBet = new BigDecimal("5000.00");
 
-    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal maxStraightBet = new BigDecimal("500.00");
 
-    @Column(nullable = false)
     private boolean tableOpen = true;
 
-    @Column(nullable = false)
     private boolean provablyFairEnabled = true;
 
-    @Column(nullable = false, length = 128)
     private String currentServerSeed;
 
-    @Column(nullable = false, length = 128)
     private String currentServerSeedHash;
 
-    @Column(nullable = false)
     private long nextNonce = 1L;
 
-    @Column(nullable = false)
     private Instant updatedAt = Instant.now();
 
-    @Column(nullable = false)
     private Instant bettingStartedAt = Instant.now();
 
     private Instant spinStartedAt;
 
-    @Column(nullable = false)
     private long activeRoundNumber = 16L;
 
-    private Long lastSpinRoundId;
+    private String lastSpinRoundId;
 
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
     public String getTableName() { return tableName; }
     public void setTableName(String tableName) { this.tableName = tableName; }
     public BigDecimal getMinBet() { return minBet; }
@@ -79,6 +70,6 @@ public class TableConfig {
     public void setSpinStartedAt(Instant spinStartedAt) { this.spinStartedAt = spinStartedAt; }
     public long getActiveRoundNumber() { return activeRoundNumber; }
     public void setActiveRoundNumber(long activeRoundNumber) { this.activeRoundNumber = activeRoundNumber; }
-    public Long getLastSpinRoundId() { return lastSpinRoundId; }
-    public void setLastSpinRoundId(Long lastSpinRoundId) { this.lastSpinRoundId = lastSpinRoundId; }
+    public String getLastSpinRoundId() { return lastSpinRoundId; }
+    public void setLastSpinRoundId(String lastSpinRoundId) { this.lastSpinRoundId = lastSpinRoundId; }
 }
