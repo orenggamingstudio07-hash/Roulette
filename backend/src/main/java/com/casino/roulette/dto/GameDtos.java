@@ -25,18 +25,66 @@ public final class GameDtos {
             BigDecimal stake
     ) {}
 
+    public record SessionBootRequest(
+            @NotBlank(message = "Session token is required")
+            String token,
+            @NotBlank(message = "Partner code is required")
+            String partnerCode,
+            String gid,
+            String gameCode,
+            String username,
+            String userId,
+            String currency,
+            String lang,
+            String extsess
+    ) {}
+
     public record SpinRequest(
             @NotBlank(message = "Username is required")
             String username,
             String clientSeed,
             @Valid
             List<BetRequest> bets,
-            Long roundNumber
+            Long roundNumber,
+            String token,
+            String partnerCode,
+            String gid,
+            String gameCode,
+            String extsess,
+            String userId,
+            String clientSpinId
     ) {
         public SpinRequest(String username, String clientSeed, List<BetRequest> bets) {
-            this(username, clientSeed, bets, null);
+            this(username, clientSeed, bets, null, null, null, null, null, null, null, null);
+        }
+
+        public SpinRequest(String username, String clientSeed, List<BetRequest> bets, Long roundNumber) {
+            this(username, clientSeed, bets, roundNumber, null, null, null, null, null, null, null);
+        }
+
+        public SpinRequest(
+                String username,
+                String clientSeed,
+                List<BetRequest> bets,
+                Long roundNumber,
+                String token,
+                String partnerCode,
+                String gid,
+                String gameCode,
+                String extsess
+        ) {
+            this(username, clientSeed, bets, roundNumber, token, partnerCode, gid, gameCode, extsess, null, null);
         }
     }
+
+    public record RefundRequest(
+            @NotBlank String token,
+            @NotBlank String partnerCode,
+            String userId,
+            String gid,
+            @NotNull @DecimalMin(value = "0.01") BigDecimal bet,
+            @NotBlank String roundId
+    ) {}
 
     public record BetSettlement(
             BetType betType,

@@ -37,7 +37,7 @@ function getWedgeColors(color, isCenter) {
   return isCenter ? '#1c1f24' : '#26292e';
 }
 
-export default function WinningFanPopup({ result, visible, onClose }) {
+export default function WinningFanPopup({ result, visible, currency = 'INR', onClose }) {
   if (!visible || !result) return null;
 
   const pocket = result.winningPocket;
@@ -173,7 +173,7 @@ export default function WinningFanPopup({ result, visible, onClose }) {
           <div
             className="font-mono-num text-2xl sm:text-3xl font-extrabold tracking-tight my-0.5 bg-gradient-to-b from-[#fef08a] via-[#fbbf24] to-[#d97706] bg-clip-text text-transparent drop-shadow-[0_2px_8px_rgba(245,158,11,0.45)]"
           >
-            INR {formatMoney(result.totalPayout)}
+            {String(currency || 'INR').toUpperCase()} {formatMoney(result.totalPayout)}
           </div>
           <div className="text-xs font-semibold tracking-wide text-slate-200">
             American Roulette VIP

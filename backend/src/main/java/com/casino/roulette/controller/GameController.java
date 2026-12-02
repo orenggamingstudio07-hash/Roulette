@@ -6,6 +6,7 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/game")
@@ -20,6 +21,16 @@ public class GameController {
     @GetMapping("/state")
     public GameStateResponse getState() {
         return gameService.getGameState();
+    }
+
+    @PostMapping("/session/boot")
+    public PlayerDto bootSession(@Valid @RequestBody SessionBootRequest request) {
+        return gameService.bootOperatorSession(request);
+    }
+
+    @PostMapping("/session/refund")
+    public Map<String, Object> refundSessionRound(@Valid @RequestBody RefundRequest request) {
+        return Map.of("status", true, "balance", gameService.refundAbortedRound(request));
     }
 
     @GetMapping("/player/{username}")

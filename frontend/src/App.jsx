@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   ChevronLeft,
   ChevronRight,
+  Home,
   Plus,
   RotateCcw,
   Star,
@@ -15,6 +16,7 @@ import {
   CHIPS,
   WHEEL_ORDER,
   formatMoney,
+  getCurrencySymbol,
   getPocketColor,
   makeBetKey,
 } from './utils/americanRoulette';
@@ -55,6 +57,51 @@ const FAVORITE_PRESETS = [
 
 const STORAGE_KEY = 'roulette_session_v2';
 
+function readLaunchSession() {
+  if (typeof window === 'undefined') {
+    return { currency: 'INR', lang: 'en' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    token: params.get('token')?.trim() || null,
+    partnerCode: params.get('partner_code')?.trim() || null,
+    gid: params.get('gid')?.trim() || null,
+    gameCode: params.get('game_code')?.trim() || null,
+    username: params.get('username')?.trim() || null,
+    userId: params.get('user_id')?.trim() || null,
+    currency: (params.get('currency')?.trim() || 'INR').toUpperCase(),
+    lang: (params.get('lang')?.trim() || 'en').toLowerCase(),
+    extsess: params.get('extsess')?.trim() || null,
+    closeUrl: params.get('close_url')?.trim() || null,
+  };
+}
+
+function isSafeCloseUrl(url) {
+  if (!url) return false;
+  if (url.startsWith('/')) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function exitGame(closeUrl) {
+  if (!closeUrl) return window.close();
+  try {
+    (window.top || window).location.href = closeUrl;
+  } catch {
+    window.location.href = closeUrl;
+  }
+}
+
+function isSessionExpiredResponse(httpStatus, data) {
+  if (httpStatus === 401 || data?.sessionExpired) return true;
+  const code = String(data?.code || data?.message || '').toUpperCase();
+  return code.includes('ERR-0011') || code.includes('ERR-0012') || code.includes('ERR-0013');
+}
+
 function readSavedSession() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -71,15 +118,27 @@ function getRingClass(color) {
 }
 
 export default function App() {
+  const launchSession = useMemo(() => readLaunchSession(), []);
+  const isOperatorSession = Boolean(launchSession.token && launchSession.partnerCode);
+  const currency = launchSession.currency || 'INR';
+  const currencySymbol = getCurrencySymbol(currency);
+  const safeCloseUrl = isSafeCloseUrl(launchSession.closeUrl) ? launchSession.closeUrl : null;
+
   const savedInitial = useMemo(() => readSavedSession(), []);
-  const [username, setUsername] = useState(savedInitial?.username || 'vip_player');
+  const [username, setUsername] = useState(
+    launchSession.username || savedInitial?.username || 'vip_player'
+  );
   const [player, setPlayer] = useState(null);
+  const [walletReady, setWalletReady] = useState(!isOperatorSession);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [gameState, setGameState] = useState(null);
   const [selectedChip, setSelectedChip] = useState(100);
   const [chipOffset, setChipOffset] = useState(0);
-  const [betsMap, setBetsMap] = useState(savedInitial?.betsMap || {});
-  const [betStack, setBetStack] = useState(savedInitial?.betStack || []);
-  const [lastSpinBets, setLastSpinBets] = useState(savedInitial?.lastSpinBets || null);
+  const [betsMap, setBetsMap] = useState(isOperatorSession ? {} : savedInitial?.betsMap || {});
+  const [betStack, setBetStack] = useState(isOperatorSession ? [] : savedInitial?.betStack || []);
+  const [lastSpinBets, setLastSpinBets] = useState(
+    isOperatorSession ? null : savedInitial?.lastSpinBets || null
+  );
 
   const [spinning, setSpinning] = useState(false);
   const [spinId, setSpinId] = useState(0);
@@ -100,12 +159,14 @@ export default function App() {
   const pendingResultRef = useRef(pendingResult);
   pendingResultRef.current = pendingResult;
   const spinInFlightRef = useRef(false);
+  const pendingSpinIdRef = useRef(null);
 
-  const bettingOpen = !spinning;
+  const bettingOpen = !spinning && walletReady && !sessionExpired;
   const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
 
-  // Persist active bets, user & last spin bets across refreshes
+  // Persist active bets, user & last spin bets across refreshes (standalone mode)
   useEffect(() => {
+    if (isOperatorSession) return;
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -119,31 +180,78 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-  }, [username, betsMap, betStack, lastSpinBets]);
+  }, [isOperatorSession, username, betsMap, betStack, lastSpinBets]);
 
-  const loadData = useCallback(async (activeUser) => {
-    try {
-      const [stateRes, playerRes] = await Promise.all([
-        fetch('/api/game/state'),
-        fetch(`/api/game/player/${encodeURIComponent(activeUser)}`),
-      ]);
-      if (playerRes.ok) {
-        setPlayer(await playerRes.json());
-      }
-      if (stateRes.ok) {
-        const state = await stateRes.json();
-        setGameState(state);
-        if (state.recentSpins?.length > 0 && !revealedPocket) {
-          setRevealedPocket(state.recentSpins[0].winningPocket);
+  const loadData = useCallback(
+    async (activeUser, skipWalletBoot = false) => {
+      try {
+        const statePromise = fetch('/api/game/state');
+        let playerPromise = null;
+
+        if (isOperatorSession) {
+          if (!skipWalletBoot) {
+            playerPromise = fetch('/api/game/session/boot', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                token: launchSession.token,
+                partnerCode: launchSession.partnerCode,
+                gid: launchSession.gid,
+                gameCode: launchSession.gameCode,
+                username: activeUser,
+                userId: launchSession.userId,
+                currency: launchSession.currency,
+                lang: launchSession.lang,
+                extsess: launchSession.extsess,
+              }),
+            });
+          }
+        } else {
+          playerPromise = fetch(`/api/game/player/${encodeURIComponent(activeUser)}`);
         }
+
+        const [stateRes, playerRes] = await Promise.all([
+          statePromise,
+          playerPromise || Promise.resolve(null),
+        ]);
+
+        if (playerRes) {
+          const pData = await playerRes.json().catch(() => ({}));
+          if (playerRes.ok) {
+            setPlayer(pData);
+            if (isOperatorSession) {
+              setWalletReady(true);
+              setSessionExpired(false);
+              setErrorMsg('');
+            }
+          } else if (isOperatorSession) {
+            setWalletReady(false);
+            if (isSessionExpiredResponse(playerRes.status, pData)) {
+              setSessionExpired(true);
+            }
+            setErrorMsg(pData.message || 'Unable to verify operator wallet balance.');
+          }
+        }
+
+        if (stateRes.ok) {
+          const state = await stateRes.json();
+          setGameState(state);
+          if (state.recentSpins?.length > 0 && !revealedPocket) {
+            setRevealedPocket(state.recentSpins[0].winningPocket);
+          }
+        }
+      } catch {
+        if (isOperatorSession && !skipWalletBoot) {
+          setWalletReady(false);
+        }
+        setErrorMsg('Unable to reach game backend server.');
       }
-    } catch {
-      setErrorMsg('Unable to reach backend server on port 8080.');
-    }
-  }, []);
+    },
+    [isOperatorSession, launchSession, revealedPocket]
+  );
 
   useEffect(() => {
-    loadData(username);
+    loadData(username, false);
   }, [username, loadData]);
 
   // Dismiss result banner & smoothly return wheel camera to default wide view after reveal
@@ -174,6 +282,7 @@ export default function App() {
     const key = makeBetKey(betType, numbers);
     casinoAudio.playChipClick();
 
+    pendingSpinIdRef.current = null;
     setBetsMap((prev) => {
       const existing = prev[key];
       const nextStake = (existing ? existing.stake : 0) + selectedChip;
@@ -194,6 +303,7 @@ export default function App() {
     if (!bettingOpen || betStack.length === 0) return;
     const last = betStack[betStack.length - 1];
     casinoAudio.playChipClick();
+    pendingSpinIdRef.current = null;
     setBetStack((prev) => prev.slice(0, -1));
     setBetsMap((prev) => {
       const current = prev[last.key];
@@ -211,6 +321,7 @@ export default function App() {
   const handleClear = () => {
     if (!bettingOpen) return;
     casinoAudio.playChipClick();
+    pendingSpinIdRef.current = null;
     setBetsMap({});
     setBetStack([]);
     setErrorMsg('');
@@ -219,6 +330,7 @@ export default function App() {
   const handleDouble = () => {
     if (!bettingOpen || totalStake === 0) return;
     casinoAudio.playChipClick();
+    pendingSpinIdRef.current = null;
     setBetsMap((prev) => {
       const next = {};
       for (const [k, v] of Object.entries(prev)) {
@@ -231,17 +343,36 @@ export default function App() {
   const handleRebet = () => {
     if (!bettingOpen || !lastSpinBets) return;
     casinoAudio.playChipClick();
+    pendingSpinIdRef.current = null;
     setBetsMap(lastSpinBets);
     setBetStack([]);
     setErrorMsg('');
   };
 
   const handleManualSpin = async () => {
-    if (spinning || spinInFlightRef.current) return;
+    if (spinning || spinInFlightRef.current || sessionExpired) return;
+    if (isOperatorSession && !walletReady) {
+      setErrorMsg('Wallet session is still initializing.');
+      return;
+    }
     if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
       setErrorMsg('Table is currently closed for maintenance.');
       return;
     }
+
+    const currentBets = Object.values(betsMapRef.current);
+    if (isOperatorSession && currentBets.length === 0) {
+      setErrorMsg('Place at least one bet before spinning.');
+      return;
+    }
+
+    if (!pendingSpinIdRef.current) {
+      pendingSpinIdRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `spin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const activeClientSpinId = pendingSpinIdRef.current;
 
     spinInFlightRef.current = true;
     setActiveDrawer(null);
@@ -249,7 +380,6 @@ export default function App() {
     setShowResultPopup(false);
     setActiveView('wide');
 
-    const currentBets = Object.values(betsMapRef.current);
     if (currentBets.length > 0) {
       setLastSpinBets(betsMapRef.current);
     }
@@ -269,21 +399,38 @@ export default function App() {
             numbers: b.numbers,
             stake: b.stake,
           })),
+          token: launchSession.token,
+          partnerCode: launchSession.partnerCode,
+          gid: launchSession.gid,
+          gameCode: launchSession.gameCode,
+          extsess: launchSession.extsess,
+          userId: launchSession.userId,
+          clientSpinId: activeClientSpinId,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         spinInFlightRef.current = false;
         setSpinning(false);
+        if (isSessionExpiredResponse(res.status, data)) {
+          setSessionExpired(true);
+          setWalletReady(false);
+          pendingSpinIdRef.current = null;
+        } else if (res.status !== 502 && !data.retryable) {
+          // Business refusal (400 status: false) — do not keep retry tranid
+          pendingSpinIdRef.current = null;
+        }
         setErrorMsg(data.message || 'Unable to place bet. Check limits or balance.');
         return;
       }
+      pendingSpinIdRef.current = null;
       setPendingResult(data);
       setSpinId((id) => id + 1);
     } catch {
+      // Network timeout — preserve pendingSpinIdRef so retry uses exact same tranid
       spinInFlightRef.current = false;
       setSpinning(false);
-      setErrorMsg('Table connection interrupted. Please try again.');
+      setErrorMsg('Table connection timed out. Retry Spin safely.');
     }
   };
 
@@ -297,14 +444,25 @@ export default function App() {
       setShowResultPopup(true);
       setBetsMap({});
       setBetStack([]);
-      dealerVoice.announceWinningNumber(res.winningPocket, res.pocketColor, res.totalPayout);
+      // Authoritative balance update from backend (from 2052 credit-transfer message)
+      setPlayer((prev) =>
+        prev
+          ? { ...prev, balance: res.updatedBalance }
+          : { username: usernameRef.current, displayName: usernameRef.current, balance: res.updatedBalance }
+      );
+      dealerVoice.announceWinningNumber(
+        res.winningPocket,
+        res.pocketColor,
+        res.totalPayout,
+        currency
+      );
       if (Number(res.totalPayout) > 0) {
         setTimeout(() => casinoAudio.playWinFanfare(), 320);
       }
       setPendingResult(null);
-      loadData(usernameRef.current);
+      loadData(usernameRef.current, isOperatorSession);
     }
-  }, [loadData]);
+  }, [currency, isOperatorSession, loadData]);
 
   const handleTopUp = async () => {
     try {
@@ -415,6 +573,11 @@ export default function App() {
         {/* TOP-RIGHT HUD PILL + HOT/COLD GLASS PANEL */}
         <div className="absolute top-2.5 right-2.5 sm:right-5 z-30 flex flex-col items-end gap-1.5">
           <div className="flex items-center gap-2">
+            {launchSession.username && (
+              <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-[#cfa854]/40 bg-black/60 backdrop-blur-md px-2.5 py-1 text-[11px] font-medium text-[#fde68a] shadow-lg">
+                <span>{launchSession.username}</span>
+              </div>
+            )}
             <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-black/60 backdrop-blur-md px-3 py-1 shadow-lg">
               <span className="hidden xs:inline sm:inline text-[10px] sm:text-[11px] font-semibold tracking-[0.14em] uppercase text-slate-200">
                 American Roulette
@@ -439,6 +602,17 @@ export default function App() {
             >
               {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
+            {(isOperatorSession || safeCloseUrl) && (
+              <button
+                type="button"
+                onClick={() => exitGame(safeCloseUrl)}
+                title="Return to Lobby"
+                aria-label="Return to Lobby"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/55 bg-black/60 backdrop-blur-md hover:bg-[#cfa854]/25 text-[#fde68a] flex items-center justify-center transition cursor-pointer shadow-lg"
+              >
+                <Home className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="hidden sm:block w-[188px] md:w-[206px] rounded-xl border border-white/15 bg-black/60 backdrop-blur-md px-3 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.75)]">
@@ -501,6 +675,7 @@ export default function App() {
               <WinningFanPopup
                 result={lastResult}
                 visible={showResultPopup}
+                currency={currency}
                 onClose={() => {
                   setShowResultPopup(false);
                   setActiveView('wide');
@@ -516,36 +691,51 @@ export default function App() {
 
       {/* LOWER STAGE: Emerald Green Baize Casino Felt + Perspective Grid + Single-Line Bottom Bar */}
       <main className="relative flex-1 min-h-0 casino-felt flex flex-col justify-between px-2.5 sm:px-5 py-1.5 sm:py-2 overflow-hidden">
-        {/* Discrete Error Banner (only if triggered) */}
-        {errorMsg && (
-          <div className="absolute top-1.5 left-1/2 -translate-x-1/2 z-40 rounded-full border border-rose-500/50 bg-rose-950/90 px-4 py-0.5 text-[11px] font-medium text-rose-200 shadow-xl">
-            {errorMsg}
+        {/* Discrete Status / Error Banner (only if triggered) */}
+        {(errorMsg || (isOperatorSession && !walletReady)) && (
+          <div className="absolute top-1.5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-full border border-rose-500/50 bg-rose-950/90 px-4 py-0.5 text-[11px] font-medium text-rose-200 shadow-xl">
+            <span>{errorMsg || 'Connecting wallet session...'}</span>
+            {isOperatorSession && !walletReady && errorMsg && (
+              <button
+                type="button"
+                onClick={() => loadData(username, false)}
+                className="rounded-full bg-amber-400/20 border border-amber-300/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-400/30 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 
         {/* Mobile Compact Balance / Limit Strip (< md) */}
         <div className="flex md:hidden items-center justify-between text-[10px] font-mono-num text-slate-200 px-1 shrink-0">
-          <span>MIN ₹{formatMoney(minDisplay)} • MAX ₹{formatMoney(maxDisplay)}</span>
+          <span>
+            MIN {currencySymbol}{formatMoney(minDisplay)} • MAX {currencySymbol}{formatMoney(maxDisplay)}
+          </span>
           <span className="text-[#fde68a] font-semibold">
-            BAL ₹{formatMoney(player?.balance)}
-            {totalStake > 0 ? ` | BET ₹${formatMoney(totalStake)}` : ''}
+            BAL {currencySymbol}{formatMoney(player?.balance)}
+            {totalStake > 0 ? ` | BET ${currencySymbol}${formatMoney(totalStake)}` : ''}
           </span>
         </div>
 
         {/* Desktop/Tablet Floating Left Limits & Balance (matching reference image) */}
         <div className="hidden md:grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 md:absolute md:left-5 md:bottom-[64px] z-20 pointer-events-none text-[11px] leading-snug tracking-wide">
           <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MIN</span>
-          <span className="font-mono-num font-semibold text-white/95">₹{formatMoney(minDisplay)}</span>
+          <span className="font-mono-num font-semibold text-white/95">
+            {currencySymbol}{formatMoney(minDisplay)}
+          </span>
 
           <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MAX</span>
-          <span className="font-mono-num font-semibold text-white/95">₹{formatMoney(maxDisplay)}</span>
+          <span className="font-mono-num font-semibold text-white/95">
+            {currencySymbol}{formatMoney(maxDisplay)}
+          </span>
 
           <span className="text-[10px] uppercase text-[#d4b064] font-semibold self-baseline mt-0.5">BALANCE</span>
           <span className="font-mono-num font-bold text-sm text-[#fff3c4] self-baseline mt-0.5">
-            ₹{formatMoney(player?.balance)}
+            {currencySymbol}{formatMoney(player?.balance)}
             {totalStake > 0 ? (
               <span className="ml-2 text-[11px] font-semibold text-amber-300">
-                (BET ₹{formatMoney(totalStake)})
+                (BET {currencySymbol}{formatMoney(totalStake)})
               </span>
             ) : null}
           </span>
@@ -557,7 +747,7 @@ export default function App() {
             betsMap={betsMap}
             onPlaceBet={handlePlaceBet}
             winningPocket={revealedPocket}
-            disabled={spinning}
+            disabled={!bettingOpen}
           />
         </div>
 
@@ -676,8 +866,14 @@ export default function App() {
           <button
             type="button"
             onClick={handleManualSpin}
-            disabled={spinning}
-            title={spinning ? 'Wheel is spinning...' : 'Click to spin wheel'}
+            disabled={spinning || !walletReady}
+            title={
+              !walletReady
+                ? 'Connecting wallet...'
+                : spinning
+                ? 'Wheel is spinning...'
+                : 'Click to spin wheel'
+            }
             aria-label="Spin Wheel"
             className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
               spinning
@@ -857,36 +1053,52 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[10px] uppercase tracking-wider text-slate-400">
-                Active Player
-              </label>
-              <select
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full rounded-lg border border-white/15 bg-black/70 px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
-              >
-                {DEMO_USERS.map((u) => (
-                  <option key={u.username} value={u.username}>
-                    {u.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isOperatorSession ? (
+              <div className="rounded-lg bg-white/5 px-3 py-2 space-y-1">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                  Active Player
+                </div>
+                <div className="text-sm font-semibold text-white">
+                  {player?.displayName || username}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Partner: {launchSession.partnerCode} • Currency: {currency}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="text-[10px] uppercase tracking-wider text-slate-400">
+                  Active Player
+                </label>
+                <select
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full rounded-lg border border-white/15 bg-black/70 px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                >
+                  {DEMO_USERS.map((u) => (
+                    <option key={u.username} value={u.username}>
+                      {u.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2">
               <div>
                 <div className="text-[10px] uppercase text-slate-400">Balance</div>
                 <div className="font-mono-num text-sm font-bold text-amber-300">
-                  INR {formatMoney(player?.balance)}
+                  {currency} {formatMoney(player?.balance)}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleTopUp}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" /> +1,000 INR
-              </button>
+              {!isOperatorSession && (
+                <button
+                  type="button"
+                  onClick={handleTopUp}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> +1,000 {currency}
+                </button>
+              )}
             </div>
             <div className="text-[11px] text-slate-300 space-y-0.5 border-t border-white/10 pt-2">
               <div>Straight Up: 35:1 • Split: 17:1 • Street: 11:1</div>
@@ -896,6 +1108,28 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* SESSION EXPIRED / INVALID MODAL (ERR-0011 / 0012 / 0013) */}
+      {sessionExpired && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[#cfa854]/55 bg-[#12110f] p-5 text-center shadow-2xl space-y-3">
+            <h2 className="font-display text-lg font-bold text-[#fde68a]">
+              Session Expired
+            </h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {errorMsg || 'Your gaming session is invalid or has expired. Please return to the lobby to relaunch.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => exitGame(safeCloseUrl)}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#241503] shadow-lg hover:brightness-110 transition cursor-pointer"
+            >
+              <Home className="w-4 h-4" />
+              <span>Return to Lobby</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

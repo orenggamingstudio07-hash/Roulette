@@ -1,5 +1,8 @@
 package com.casino.roulette.controller;
 
+import com.casino.roulette.service.OperationsWalletClient.WalletBusinessRefusalException;
+import com.casino.roulette.service.OperationsWalletClient.WalletSessionExpiredException;
+import com.casino.roulette.service.OperationsWalletClient.WalletTransientException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -7,11 +10,35 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(WalletSessionExpiredException.class)
+    public ResponseEntity<Map<String, Object>> handleSessionExpired(WalletSessionExpiredException ex) {
+        Map<String, Object> body = new LinkedHashMap<>(errorBody(HttpStatus.UNAUTHORIZED, ex.getMessage()));
+        body.put("sessionExpired", true);
+        if (ex.getErrorCode() != null) body.put("code", ex.getErrorCode());
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+    }
+
+    @ExceptionHandler(WalletBusinessRefusalException.class)
+    public ResponseEntity<Map<String, Object>> handleBusinessRefusal(WalletBusinessRefusalException ex) {
+        Map<String, Object> body = new LinkedHashMap<>(errorBody(HttpStatus.BAD_REQUEST, ex.getMessage()));
+        if (ex.getErrorCode() != null) body.put("code", ex.getErrorCode());
+        return ResponseEntity.badRequest().body(body);
+    }
+
+    @ExceptionHandler(WalletTransientException.class)
+    public ResponseEntity<Map<String, Object>> handleTransientWalletError(WalletTransientException ex) {
+        Map<String, Object> body = new LinkedHashMap<>(errorBody(HttpStatus.BAD_GATEWAY, ex.getMessage()));
+        body.put("retryable", true);
+        if (ex.getErrorCode() != null) body.put("code", ex.getErrorCode());
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(body);
+    }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException ex) {

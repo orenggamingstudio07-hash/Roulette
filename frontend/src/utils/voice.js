@@ -220,7 +220,7 @@ class DealerVoice {
     });
   }
 
-  announceWinningNumber(pocket, color, totalPayout) {
+  announceWinningNumber(pocket, color, totalPayout, currency = 'INR') {
     const spokenPocket =
       pocket === '00' ? 'Double zero' : pocket === '0' ? 'Zero' : `Number ${pocket}`;
     const spokenColor = color ? color.toLowerCase() : '';
@@ -231,8 +231,19 @@ class DealerVoice {
         Math.round(payoutNum) === payoutNum
           ? Math.round(payoutNum).toLocaleString('en-US')
           : payoutNum.toFixed(2);
+      const code = String(currency || 'INR').toUpperCase();
+      const unit =
+        code === 'INR'
+          ? 'rupees'
+          : code === 'USD'
+          ? 'dollars'
+          : code === 'EUR'
+          ? 'euros'
+          : code === 'GBP'
+          ? 'pounds'
+          : code;
       this.speak(
-        `${spokenPocket}, ${spokenColor}! Congratulations, you win ${formatted} rupees!`,
+        `${spokenPocket}, ${spokenColor}! Congratulations, you win ${formatted} ${unit}!`,
         { interrupt: true, rate: 0.94, pitchOffset: 0.02, cue: 'win' }
       );
     } else {

@@ -75,3 +75,19 @@ export function formatMoney(val) {
     maximumFractionDigits: 2,
   });
 }
+
+const CURRENCY_SYMBOLS = {
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  AED: 'AED ',
+  BDT: '৳',
+  PKR: 'Rs ',
+  NPR: 'Rs ',
+};
+
+export function getCurrencySymbol(currency = 'INR') {
+  const code = String(currency || 'INR').trim().toUpperCase();
+  return CURRENCY_SYMBOLS[code] || `${code} `;
+}
