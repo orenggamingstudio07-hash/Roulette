@@ -16,22 +16,342 @@ import { buildCasinoStudioBg } from './wheel3d/buildCasinoStudioBg';
 
 const SEG_ANGLE = (Math.PI * 2) / WHEEL_ORDER.length;
 const TWO_PI = Math.PI * 2;
+const BALL_RADIUS = 0.115;
+const R_OUTER_GROOVE = 3.94;
+const POCKET_REST_R = 1.92;
+const POCKET_REST_Y = 0.147;
 const DEFLECTOR_RADIUS = 3.64;
 const DEFLECTOR_ANGLES = Array.from({ length: 8 }, (_, k) => k * (Math.PI / 4) + Math.PI / 8);
+const ROTOR_STOP_T = 0.94;
+const TOP_CAM_T = 0.44;
+const ZOOM_CAM_T = 0.72;
+const SIM_STEPS = 720;
+const PHYS_DURATION_SEC = 8.5;
 
-function trackSurfaceY(r) {
+/**
+ * Exact ball center Y resting tangent to the 3D bowl track, gold inner lip,
+ * mid-cage ring, number ring, and pocket floor.
+ */
+function ballSurfaceCenterY(r) {
+  let base;
   if (r >= 3.14) {
-    const t = Math.min(1, (r - 3.14) / (4.09 - 3.14));
-    return 0.18 + t * (0.59 - 0.18) + 0.065;
+    let surfaceY;
+    if (r >= 3.96) {
+      surfaceY = 0.52 + ((r - 3.96) / (4.09 - 3.96)) * (0.59 - 0.52);
+    } else if (r >= 3.55) {
+      surfaceY = 0.34 + ((r - 3.55) / (3.96 - 3.55)) * (0.52 - 0.34);
+    } else {
+      surfaceY = 0.18 + ((r - 3.14) / (3.55 - 3.14)) * (0.34 - 0.18);
+    }
+    base = surfaceY + BALL_RADIUS * 1.083;
+  } else {
+    const t = Math.max(0, Math.min(1, (r - 1.52) / (3.14 - 1.52)));
+    const surfaceY = t < 0.48 ? 0.02 + t * 0.05 : 0.05 + (t - 0.48) * 0.25;
+    base = surfaceY + BALL_RADIUS * (t < 0.48 ? 1.0 : 1.012);
   }
-  const t = Math.max(0, Math.min(1, (r - 1.92) / (3.14 - 1.92)));
-  return 0.125 + t * (0.245 - 0.125);
+
+  const dLip = Math.abs(r - 3.15);
+  if (dLip < 0.048) {
+    const lipY = 0.20 + Math.sqrt(0.048 * 0.048 - dLip * dLip) + BALL_RADIUS;
+    if (lipY > base) base = lipY;
+  }
+
+  const dMid = Math.abs(r - 2.33);
+  if (dMid < 0.028) {
+    const midY = 0.08 + Math.sqrt(0.028 * 0.028 - dMid * dMid) + BALL_RADIUS;
+    if (midY > base) base = midY;
+  }
+
+  return base;
 }
 
 function shortestAngleDiff(a, b) {
   let d = ((a - b) % TWO_PI + TWO_PI) % TWO_PI;
   if (d > Math.PI) d -= TWO_PI;
   return d;
+}
+
+function rotorEase(p) {
+  const c = Math.max(0, Math.min(1, p));
+  return 1 - Math.pow(1 - c, 2.7);
+}
+
+function rotorEaseDeriv(p) {
+  const c = Math.max(0, Math.min(1, p));
+  return 2.7 * Math.pow(1 - c, 1.7);
+}
+
+/**
+ * Forward-time physical simulation of the roulette ball from outer-rim launch
+ * through spiral drop-off, 8-diamond deflector collision, inner-lip drop,
+ * fret hopping, and smooth pocket capture.
+ */
+function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta }) {
+  const dt = PHYS_DURATION_SEC / SIM_STEPS;
+  const frames = new Array(SIM_STEPS + 1);
+  const deflectorHits = [];
+  const fretHits = [];
+
+  let theta = startBallAngle;
+  let omega = omega0;
+  let r = R_OUTER_GROOVE;
+  let vr = 0;
+  let yOffset = 0;
+  let vy = 0;
+  let hitCooldown = 0;
+  let fretCooldown = 0;
+  let settled = false;
+  let capturedIdx = -1;
+  let settleStep = SIM_STEPS;
+
+  for (let i = 0; i <= SIM_STEPS; i++) {
+    const tNorm = i / SIM_STEPS;
+    frames[i] = {
+      theta,
+      r,
+      y: ballSurfaceCenterY(r) + yOffset,
+      omega,
+    };
+    if (i === SIM_STEPS) break;
+
+    const rProg = Math.min(1, tNorm / ROTOR_STOP_T);
+    const rNextProg = Math.min(1, (i + 1) / SIM_STEPS / ROTOR_STOP_T);
+    const rotNow = startRotY + rotorDelta * rotorEase(rProg);
+    const rotNext = startRotY + rotorDelta * rotorEase(rNextProg);
+    const omegaRotor =
+      tNorm < ROTOR_STOP_T
+        ? -(rotorDelta / (PHYS_DURATION_SEC * ROTOR_STOP_T)) * rotorEaseDeriv(rProg)
+        : 0;
+
+    if (settled) {
+      r += (POCKET_REST_R - r) * Math.min(1, 10 * dt);
+      const curRel = theta + rotNow;
+      const offset = shortestAngleDiff(curRel, capturedIdx * SEG_ANGLE);
+      const nextOffset = offset * Math.exp(-8.5 * dt);
+      theta = capturedIdx * SEG_ANGLE + nextOffset - rotNext;
+      omega = omegaRotor;
+      yOffset = 0;
+      continue;
+    }
+
+    if (hitCooldown > 0) hitCooldown -= dt;
+    if (fretCooldown > 0) fretCooldown -= dt;
+
+    if (r > 3.14) {
+      const drag =
+        yOffset <= 0.01
+          ? 0.0175 * omega * Math.abs(omega) + 1.45 * Math.sign(omega)
+          : 0.008 * omega * Math.abs(omega);
+      omega = Math.max(0.5, omega - drag * dt);
+
+      // Gentle radial acceleration on outer track so ball spirals cleanly into diamond deflector bodies
+      const ar = (omega * omega * r - 210.0) * 0.013;
+      if (r >= R_OUTER_GROOVE && ar >= 0) {
+        r = R_OUTER_GROOVE;
+        vr = 0;
+      } else {
+        vr += ar * dt;
+        vr *= Math.exp(-0.9 * dt);
+        const rPrev = r;
+        r += vr * dt;
+        if (r >= R_OUTER_GROOVE) {
+          r = R_OUTER_GROOVE;
+          vr = Math.min(0, -vr * 0.25);
+        }
+        if (r < rPrev && r > 3.14) {
+          omega *= Math.pow(rPrev / r, 0.72);
+        }
+      }
+      theta += omega * dt;
+
+      // Collide squarely against the 8 diamond deflector bodies (r in [3.46, 3.76])
+      if (hitCooldown <= 0 && r >= 3.46 && r <= 3.76 && yOffset < 0.085) {
+        for (let k = 0; k < DEFLECTOR_ANGLES.length; k++) {
+          const taper = Math.max(0.15, 1 - Math.abs(r - DEFLECTOR_RADIUS) / 0.20);
+          const hitArc = (0.085 * taper + BALL_RADIUS * 0.92) / r;
+          if (Math.abs(shortestAngleDiff(theta, DEFLECTOR_ANGLES[k])) < hitArc) {
+            hitCooldown = 0.18;
+            const hitNum = deflectorHits.length;
+            deflectorHits.push({
+              step: i,
+              t: tNorm,
+              strength: hitNum === 0 ? 0.95 : 0.65,
+            });
+            if (hitNum === 0 && r > 3.63) {
+              vr = -0.52;
+              vy = 0.82;
+              omega *= 0.84;
+            } else {
+              vr = Math.min(vr, -1.05);
+              vy = Math.max(vy, 0.72);
+              omega *= 0.78;
+            }
+            theta += 0.012;
+            break;
+          }
+        }
+      }
+
+      if (tNorm > 0.62 && r > 3.2) {
+        vr = Math.min(vr, -1.25);
+      }
+    } else if (r > 2.33) {
+      // Number ring: gentler slope so ball arcs visibly around the numbers while bouncing
+      const omegaRel = omega - omegaRotor;
+      if (yOffset <= 0.01) {
+        omega -= (0.36 * omegaRel + 0.010 * omega * Math.abs(omega)) * dt;
+      }
+      const ar = (omega * omega * r - 76.0) * 0.016;
+      vr += ar * dt;
+      vr *= Math.exp(-1.15 * dt);
+      const rPrev = r;
+      r += vr * dt;
+
+      if (rPrev > 3.15 && r <= 3.15 && yOffset < 0.03) {
+        vy = Math.max(vy, 0.45);
+      }
+      if (tNorm > 0.70 && r > 2.33) {
+        vr = Math.min(vr, -1.15);
+      }
+      theta += omega * dt;
+    } else {
+      // Pocket well & 38 raised gold frets: scatter across multiple pockets before capture
+      const ar = -(r - POCKET_REST_R) * 14.0 + (omega * omega * r - 30.0) * 0.012;
+      vr += ar * dt;
+      vr *= Math.exp(-2.8 * dt);
+      const rPrev = r;
+      r += vr * dt;
+
+      if (rPrev > 2.33 && r <= 2.33 && yOffset < 0.03) {
+        vy = Math.max(vy, 0.42);
+      }
+      if (r < 1.72) {
+        r = 1.72;
+        vr = Math.abs(vr) * 0.60 + 0.22;
+      }
+      if (r > 2.27 && vr > 0 && yOffset < 0.045) {
+        vr = -Math.abs(vr) * 0.55 - 0.14;
+      }
+
+      const omegaRel = omega - omegaRotor;
+      if (yOffset <= 0.01) {
+        omega -= 1.05 * omegaRel * dt;
+      }
+      theta += omega * dt;
+
+      const thetaRel = theta + rotNext;
+      const pIdx = Math.round(thetaRel / SEG_ANGLE);
+      const inPocket = shortestAngleDiff(thetaRel, pIdx * SEG_ANGLE);
+      const fretLimit = 0.024;
+
+      if (Math.abs(inPocket) > fretLimit) {
+        const curOmegaRel = omega - omegaRotor;
+        const movingIntoWall = inPocket * curOmegaRel > 0;
+        if (yOffset > 0.048) {
+          omega = omegaRotor + curOmegaRel * 0.96;
+        } else if (Math.abs(curOmegaRel) > 1.75) {
+          if (fretCooldown <= 0) {
+            fretCooldown = 0.065;
+            vy = Math.max(vy, 0.80 + Math.min(0.32, Math.abs(curOmegaRel) * 0.06));
+            omega = omegaRotor + curOmegaRel * 0.82;
+            vr += pIdx % 2 === 0 ? -0.40 : 0.36;
+            fretHits.push({
+              step: i,
+              t: tNorm,
+              vol: Math.min(0.95, Math.abs(curOmegaRel) / 5),
+            });
+          }
+        } else if (movingIntoWall) {
+          const wallPos = Math.sign(inPocket) * fretLimit;
+          theta = pIdx * SEG_ANGLE + wallPos - rotNext;
+          omega = omegaRotor - curOmegaRel * 0.50;
+          if (Math.abs(curOmegaRel) > 0.24) {
+            vy = Math.max(vy, Math.min(0.36, Math.abs(curOmegaRel) * 0.18));
+            vr += curOmegaRel > 0 ? -0.22 : 0.22;
+            if (fretCooldown <= 0) {
+              fretCooldown = 0.045;
+              fretHits.push({
+                step: i,
+                t: tNorm,
+                vol: Math.min(0.70, Math.abs(curOmegaRel) / 3.5),
+              });
+            }
+          }
+        }
+      } else {
+        omega -= 2.4 * inPocket * dt;
+      }
+
+      const curOmegaRel = Math.abs(omega - omegaRotor);
+      if (
+        Math.abs(r - POCKET_REST_R) < 0.06 &&
+        Math.abs(vr) < 0.18 &&
+        yOffset < 0.014 &&
+        Math.abs(vy) < 0.12 &&
+        curOmegaRel < 0.22
+      ) {
+        settled = true;
+        settleStep = i;
+        capturedIdx = ((pIdx % 38) + 38) % 38;
+      }
+    }
+
+    if (yOffset > 0 || vy > 0) {
+      vy -= 7.2 * dt;
+      yOffset += vy * dt;
+      if (yOffset <= 0) {
+        yOffset = 0;
+        vy = Math.abs(vy) > 0.15 ? -vy * 0.42 : 0;
+      }
+    }
+  }
+
+  if (capturedIdx < 0) {
+    const rotEnd = startRotY + rotorDelta;
+    const pIdx = Math.round((theta + rotEnd) / SEG_ANGLE);
+    capturedIdx = ((pIdx % 38) + 38) % 38;
+  }
+
+  return { frames, deflectorHits, fretHits, capturedIdx, settleStep };
+}
+
+/**
+ * Finds an authentic unwarped physical trajectory + natural rotor deceleration
+ * that lands inside targetIdx.
+ */
+function solveSpinTrajectory({ targetIdx, startRotY, startBallAngle, spinId }) {
+  const baseOmega = 24.5 + (spinId % 3) * 0.65;
+  let rotorDelta = TWO_PI * 4.5 + (spinId % 5) * 0.35;
+  let fallback = null;
+
+  for (let iter = 0; iter < 6; iter++) {
+    const sim = simulateBallTrajectory({ startBallAngle, omega0: baseOmega, startRotY, rotorDelta });
+    fallback = { sim, rotorDelta };
+    if (sim.capturedIdx === targetIdx) {
+      return fallback;
+    }
+    const dIdx = shortestAngleDiff(targetIdx * SEG_ANGLE, sim.capturedIdx * SEG_ANGLE);
+    const settleProgress = Math.min(1, sim.settleStep / SIM_STEPS / ROTOR_STOP_T);
+    const easeVal = Math.max(0.4, rotorEase(settleProgress));
+    rotorDelta += dIdx / easeVal;
+  }
+
+  for (let s = 1; s <= 16; s++) {
+    for (const sign of [1, -1]) {
+      const candidateDelta = rotorDelta + sign * s * 0.22 * SEG_ANGLE;
+      const sim = simulateBallTrajectory({
+        startBallAngle,
+        omega0: baseOmega,
+        startRotY,
+        rotorDelta: candidateDelta,
+      });
+      if (sim.capturedIdx === targetIdx) {
+        return { sim, rotorDelta: candidateDelta };
+      }
+    }
+  }
+
+  return fallback;
 }
 
 const CAM_PRESETS = {
@@ -52,11 +372,6 @@ const CAM_PRESETS = {
     look: new THREE.Vector3(0, 0.14, 0.0),
   },
 };
-
-function smoothstep(t) {
-  const c = Math.max(0, Math.min(1, t));
-  return c * c * (3 - 2 * c);
-}
 
 function createCasinoStudioEnvironment(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -112,14 +427,15 @@ export default function RouletteWheel({
     camera: null,
     rotY: 0,
     ballAngle: 0,
-    ballRadius: 1.92,
-    ballY: 0.125,
+    ballRadius: POCKET_REST_R,
+    ballY: POCKET_REST_Y,
     ballVisible: false,
     activeView: activeView || 'wide',
     focusOffset: new THREE.Vector3(0, 0, 0),
     currentLook: CAM_PRESETS.wide.look.clone(),
     parallax: new THREE.Vector2(0, 0),
     isSpinning: false,
+    activeSpin: null,
     dirtyFrames: 24,
   });
 
@@ -145,8 +461,8 @@ export default function RouletteWheel({
     if (idx === -1) return;
     const s = sceneRefs.current;
     s.ballAngle = idx * SEG_ANGLE - s.rotY;
-    s.ballRadius = 1.92;
-    s.ballY = 0.125;
+    s.ballRadius = POCKET_REST_R;
+    s.ballY = POCKET_REST_Y;
     s.ballVisible = true;
     s.dirtyFrames = 10;
   }, [spinning, targetPocket, restingPocket]);
@@ -263,9 +579,101 @@ export default function RouletteWheel({
 
     const targetPos = new THREE.Vector3();
     const targetLook = new THREE.Vector3();
+    const rollAxis = new THREE.Vector3();
+    const deltaQuat = new THREE.Quaternion();
+    let lastNow = performance.now();
     let rafId;
-    const renderLoop = () => {
+
+    const renderLoop = (now) => {
+      const frameDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
       const s = sceneRefs.current;
+
+      const spin = s.activeSpin;
+      if (spin) {
+        const elapsed = now - spin.startTime;
+        const t = Math.min(1, Math.max(0, elapsed / spin.duration));
+
+        const rProgress = Math.min(1, t / ROTOR_STOP_T);
+        s.rotY = spin.startRotY + spin.rotorDelta * rotorEase(rProgress);
+
+        if (t >= TOP_CAM_T && !spin.switchedToTop) {
+          spin.switchedToTop = true;
+          s.focusOffset.set(0, 0, 0);
+          s.activeView = 'top';
+          onViewChangeRef.current?.('top');
+        }
+
+        if (t >= ZOOM_CAM_T && !spin.switchedToZoom) {
+          spin.switchedToZoom = true;
+          s.focusOffset.set(spin.focusPocketX * 0.52, 0, spin.focusPocketZ * 0.52);
+          s.activeView = 'topZoom';
+          onViewChangeRef.current?.('topZoom');
+        }
+
+        const exactStep = t * SIM_STEPS;
+        const idx0 = Math.min(SIM_STEPS, Math.floor(exactStep));
+        const idx1 = Math.min(SIM_STEPS, idx0 + 1);
+        const frac = exactStep - idx0;
+
+        while (
+          spin.nextDeflectorIdx < spin.deflectorHits.length &&
+          idx0 >= spin.deflectorHits[spin.nextDeflectorIdx].step
+        ) {
+          casinoAudio.playDeflectorClack(spin.deflectorHits[spin.nextDeflectorIdx].strength);
+          spin.nextDeflectorIdx += 1;
+        }
+
+        while (
+          spin.nextFretIdx < spin.fretHits.length &&
+          idx0 >= spin.fretHits[spin.nextFretIdx].step
+        ) {
+          casinoAudio.playFretBounce(spin.fretHits[spin.nextFretIdx].vol);
+          spin.nextFretIdx += 1;
+        }
+
+        const f0 = spin.frames[idx0];
+        const f1 = spin.frames[idx1];
+        const prevAngle = s.ballAngle;
+        const prevRadius = s.ballRadius;
+
+        s.ballAngle = f0.theta + (f1.theta - f0.theta) * frac;
+        s.ballRadius = f0.r + (f1.r - f0.r) * frac;
+        s.ballY = f0.y + (f1.y - f0.y) * frac;
+
+        // Physical rolling rotation of the ivory sphere
+        if (s.ballMesh) {
+          const dTheta = s.ballAngle - prevAngle;
+          const dR = s.ballRadius - prevRadius;
+          const arcDist = Math.hypot(dTheta * s.ballRadius, dR);
+          if (arcDist > 0.0001) {
+            rollAxis.set(Math.sin(s.ballAngle), 0, -Math.cos(s.ballAngle)).normalize();
+            deltaQuat.setFromAxisAngle(rollAxis, (dTheta * s.ballRadius) / BALL_RADIUS);
+            s.ballMesh.quaternion.premultiply(deltaQuat);
+          }
+        }
+
+        // Subtle track-seam ticks proportional to ball speed while on outer track
+        const tickStep = Math.floor(s.ballAngle / 1.05);
+        if (tickStep !== spin.lastTickStep && s.ballRadius > 3.14) {
+          spin.lastTickStep = tickStep;
+          const speedRatio = Math.max(0.18, Math.min(1, f0.omega / 22));
+          casinoAudio.playBallTick(0.025 * speedRatio, speedRatio);
+        }
+
+        if (t >= 1) {
+          s.ballAngle = spin.targetIdx * SEG_ANGLE - s.rotY;
+          s.ballRadius = POCKET_REST_R;
+          s.ballY = POCKET_REST_Y;
+          s.activeSpin = null;
+          s.isSpinning = false;
+          s.activeView = 'topZoom';
+          s.dirtyFrames = 55;
+          onViewChangeRef.current?.('topZoom');
+          onCompleteRef.current?.();
+        }
+      }
+
       const preset = CAM_PRESETS[s.activeView] || CAM_PRESETS.wide;
       targetPos.copy(preset.pos).add(s.focusOffset);
       if (!s.isSpinning && s.activeView === 'wide') {
@@ -292,8 +700,9 @@ export default function RouletteWheel({
         }
         if (s.camera) {
           if (camMoving) {
-            s.camera.position.lerp(targetPos, 0.09);
-            s.currentLook.lerp(targetLook, 0.09);
+            const camAlpha = 1 - Math.exp(-5.5 * frameDt);
+            s.camera.position.lerp(targetPos, camAlpha);
+            s.currentLook.lerp(targetLook, camAlpha);
           } else {
             s.camera.position.copy(targetPos);
             s.currentLook.copy(targetLook);
@@ -335,211 +744,42 @@ export default function RouletteWheel({
     casinoAudio.playWheelAndBallRoll(Math.max(1.5, duration / 1000 - 2.0));
 
     const startRotY = s.rotY;
-    const startBallAngle = ((s.ballAngle % TWO_PI) + TWO_PI) % TWO_PI;
+    const startBallAngle = ((s.ballAngle + (spinId % 7) * 0.55) % TWO_PI + TWO_PI) % TWO_PI;
 
-    const ROTOR_STOP_T = 0.94;
-    const TOP_CAM_T = 0.48;
-    const ZOOM_CAM_T = 0.72;
-
-    const rotorDelta = TWO_PI * 4.5 + 2.1 + (spinId % 5) * 0.45;
-    const rotorEase = (p) => 1 - Math.pow(1 - p, 2.8);
+    const { sim, rotorDelta } = solveSpinTrajectory({
+      targetIdx,
+      startRotY,
+      startBallAngle,
+      spinId: spinId || 0,
+    });
 
     const finalRotY = startRotY + rotorDelta;
     const finalPocketAngle = targetIdx * SEG_ANGLE - finalRotY;
-    const focusPocketX = Math.sin(finalPocketAngle) * 2.35;
-    const focusPocketZ = -Math.cos(finalPocketAngle) * 2.35;
 
-    // Pre-simulate physical ball trajectory with real 8-deflector obstacle collisions
-    const simSteps = 420;
-    const dt = duration / 1000 / simSteps;
-    const simFrames = new Array(simSteps + 1);
-    const deflectorHitSteps = [];
-
-    let theta = startBallAngle;
-    let omega = 12.2 + (spinId % 3) * 0.65; // initial angular speed (rad/s)
-    let r = 3.88;
-    let vr = 0;
-    let yOffset = 0;
-    let vy = 0;
-    let hitCooldown = 0;
-    let hitCount = 0;
-    let captureStep = simSteps;
-    let captured = false;
-
-    for (let i = 0; i <= simSteps; i++) {
-      const t = i / simSteps;
-      simFrames[i] = { theta, r, y: trackSurfaceY(r) + yOffset, captured };
-
-      if (!captured) {
-        // Track & air friction decelerate angular velocity
-        omega *= Math.exp(-0.34 * dt);
-        theta += omega * dt;
-
-        // Gravity pulls ball inward once centrifugal force drops below track slope threshold
-        const centrifugal = (omega * omega * r) / 140;
-        const slopePull = 1.85;
-        if (centrifugal < slopePull || t > 0.46) {
-          const inwardAccel = Math.max(0.45, (slopePull - centrifugal) * 1.15);
-          vr -= inwardAccel * dt;
-        }
-        r += vr * dt;
-
-        // Check collision against the 8 physical diamond deflectors at r = 3.64
-        if (hitCooldown > 0) hitCooldown -= dt;
-        if (hitCooldown <= 0 && r <= DEFLECTOR_RADIUS + 0.14 && r >= DEFLECTOR_RADIUS - 0.14) {
-          for (let k = 0; k < DEFLECTOR_ANGLES.length; k++) {
-            if (Math.abs(shortestAngleDiff(theta, DEFLECTOR_ANGLES[k])) < 0.095) {
-              hitCount += 1;
-              hitCooldown = 0.28;
-              deflectorHitSteps.push({ step: i, strength: hitCount === 1 ? 0.95 : 0.6 });
-              // Deflector obstacle knocks ball inward & bounces it off the sloped diamond
-              vr = Math.min(vr, -1.65 - (hitCount === 1 ? 0.35 : 0.15));
-              omega *= 0.64;
-              vy = hitCount === 1 ? 0.48 : 0.28;
-              break;
-            }
-          }
-        }
-
-        // Fallback inward nudge if ball has not crossed a deflector by t = 0.66
-        if (t > 0.66 && r > 3.2) {
-          vr = Math.min(vr, -1.4);
-        }
-
-        // Vertical bounce physics above the sloped track
-        if (yOffset > 0 || vy > 0) {
-          vy -= 4.2 * dt;
-          yOffset += vy * dt;
-          if (yOffset <= 0) {
-            yOffset = 0;
-            vy = Math.abs(vy) > 0.12 ? -vy * 0.32 : 0;
-          }
-        }
-
-        // Pocket entry at r <= 1.92
-        if (r <= 1.92) {
-          r = 1.92;
-          vr = 0;
-          captured = true;
-          captureStep = i;
-        }
-      }
-    }
-
-    // Align the trajectory seamlessly to the exact target pocket at captureStep
-    const captureT = captureStep / simSteps;
-    const rotAtCapture = startRotY + rotorDelta * rotorEase(Math.min(1, captureT / ROTOR_STOP_T));
-    const pocketAtCapture = targetIdx * SEG_ANGLE - rotAtCapture;
-    const alignOffset = shortestAngleDiff(pocketAtCapture, simFrames[captureStep].theta);
-
-    // Apply smooth phase correction before capture so deflector collision & pocket entry stay exact
-    for (let i = 0; i <= simSteps; i++) {
-      const p = Math.min(1, i / Math.max(1, captureStep));
-      simFrames[i].theta += alignOffset * smoothstep(p);
-    }
-
-    const startTime = performance.now();
-    let lastTickStep = -1;
-    let switchedToTop = false;
-    let switchedToZoom = false;
-    let nextDeflectorIdx = 0;
-    let playedPocketCollision = false;
-    let animId;
-
-    const tick = (now) => {
-      const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / duration);
-
-      const rProgress = Math.min(1, t / ROTOR_STOP_T);
-      s.rotY = startRotY + rotorDelta * rotorEase(rProgress);
-
-      if (t >= TOP_CAM_T && !switchedToTop) {
-        switchedToTop = true;
-        s.focusOffset.set(0, 0, 0);
-        s.activeView = 'top';
-        onViewChangeRef.current?.('top');
-      }
-
-      if (t >= ZOOM_CAM_T && !switchedToZoom) {
-        switchedToZoom = true;
-        s.focusOffset.set(focusPocketX * 0.52, 0, focusPocketZ * 0.52);
-        s.activeView = 'topZoom';
-        onViewChangeRef.current?.('topZoom');
-      }
-
-      const exactStep = t * simSteps;
-      const idx0 = Math.min(simSteps, Math.floor(exactStep));
-      const idx1 = Math.min(simSteps, idx0 + 1);
-      const frac = exactStep - idx0;
-
-      // Fire deflector clack sound at the exact frame the ball hits a 3D diamond obstacle
-      while (
-        nextDeflectorIdx < deflectorHitSteps.length &&
-        idx0 >= deflectorHitSteps[nextDeflectorIdx].step
-      ) {
-        casinoAudio.playDeflectorClack(deflectorHitSteps[nextDeflectorIdx].strength);
-        nextDeflectorIdx += 1;
-      }
-
-      const f0 = simFrames[idx0];
-      const f1 = simFrames[idx1];
-
-      const rawPocketAngle = targetIdx * SEG_ANGLE - s.rotY;
-      const pocketNearest =
-        rawPocketAngle +
-        Math.round((simFrames[captureStep].theta - rawPocketAngle) / TWO_PI) * TWO_PI;
-
-      if (idx0 < captureStep) {
-        const interpTheta = f0.theta + (f1.theta - f0.theta) * frac;
-        const interpR = f0.r + (f1.r - f0.r) * frac;
-        const interpY = f0.y + (f1.y - f0.y) * frac;
-
-        // Smoothly blend angular frame into the rotating pocket during final 15% of pocket drop
-        const dropBlend =
-          interpR < 2.65 ? smoothstep((2.65 - interpR) / (2.65 - 1.92)) : 0;
-        s.ballAngle = interpTheta * (1 - dropBlend) + pocketNearest * dropBlend;
-        s.ballRadius = interpR;
-        s.ballY = interpY;
-      } else {
-        if (!playedPocketCollision) {
-          playedPocketCollision = true;
-          casinoAudio.playPocketCollision();
-        }
-        const c = (t - captureT) / Math.max(0.01, 1 - captureT);
-        const damping = Math.pow(1 - c, 2.8);
-        const fretRattle = Math.sin(c * Math.PI * 3.5) * 0.015 * damping;
-        const bounceY = Math.abs(Math.sin(c * Math.PI * 2)) * 0.024 * damping;
-
-        s.ballAngle = pocketNearest + fretRattle;
-        s.ballRadius = 1.92 + Math.sin(c * Math.PI * 2) * 0.012 * damping;
-        s.ballY = 0.125 + bounceY;
-      }
-
-      const tickStep = Math.floor(s.ballAngle / 0.9);
-      if (tickStep !== lastTickStep && t < 0.72) {
-        lastTickStep = tickStep;
-        const speedRatio = Math.max(0.18, 1 - t / 0.72);
-        casinoAudio.playBallTick(0.026 * speedRatio, speedRatio);
-      }
-
-      if (t < 1) {
-        animId = requestAnimationFrame(tick);
-      } else {
-        s.ballAngle = targetIdx * SEG_ANGLE - s.rotY;
-        s.ballRadius = 1.92;
-        s.ballY = 0.125;
-        s.isSpinning = false;
-        s.activeView = 'topZoom';
-        s.dirtyFrames = 55;
-        onViewChangeRef.current?.('topZoom');
-        onCompleteRef.current?.();
-      }
+    s.ballAngle = sim.frames[0].theta;
+    s.ballRadius = sim.frames[0].r;
+    s.ballY = sim.frames[0].y;
+    s.activeSpin = {
+      startTime: performance.now(),
+      duration,
+      startRotY,
+      rotorDelta,
+      targetIdx,
+      focusPocketX: Math.sin(finalPocketAngle) * 2.35,
+      focusPocketZ: -Math.cos(finalPocketAngle) * 2.35,
+      frames: sim.frames,
+      deflectorHits: sim.deflectorHits,
+      fretHits: sim.fretHits,
+      nextDeflectorIdx: 0,
+      nextFretIdx: 0,
+      lastTickStep: -1,
+      switchedToTop: false,
+      switchedToZoom: false,
     };
 
-    animId = requestAnimationFrame(tick);
     return () => {
+      s.activeSpin = null;
       s.isSpinning = false;
-      cancelAnimationFrame(animId);
     };
   }, [spinning, targetPocket, spinId]);
 

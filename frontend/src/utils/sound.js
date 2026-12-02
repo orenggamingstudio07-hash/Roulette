@@ -159,6 +159,40 @@ class CasinoAudio {
   }
 
   /**
+   * Single crisp metallic/wood fret bounce click triggered at exact simulated fret impacts.
+   */
+  playFretBounce(intensity = 0.7) {
+    const ctx = this._ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.015, Math.min(0.11, 0.085 * intensity));
+
+    const fretOsc = ctx.createOscillator();
+    const fretGain = ctx.createGain();
+    fretOsc.type = 'triangle';
+    fretOsc.frequency.setValueAtTime(1750 + intensity * 650, now);
+    fretOsc.frequency.exponentialRampToValueAtTime(580, now + 0.034);
+    fretGain.gain.setValueAtTime(vol, now);
+    fretGain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+    fretOsc.connect(fretGain);
+    fretGain.connect(ctx.destination);
+    fretOsc.start(now);
+    fretOsc.stop(now + 0.048);
+
+    const thudOsc = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(320, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(105, now + 0.036);
+    thudGain.gain.setValueAtTime(vol * 0.85, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.044);
+    thudOsc.connect(thudGain);
+    thudGain.connect(ctx.destination);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.05);
+  }
+
+  /**
    * Realistic multi-bounce chrome fret collision series as the ball lands inside the pocket well.
    */
   playPocketCollision() {
