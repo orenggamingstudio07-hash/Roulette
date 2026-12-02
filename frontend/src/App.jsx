@@ -1,0 +1,889 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  RotateCcw,
+  Star,
+  Undo2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import BettingTable from './components/BettingTable';
+import {
+  CHIPS,
+  WHEEL_ORDER,
+  formatMoney,
+  getPocketColor,
+  makeBetKey,
+} from './utils/americanRoulette';
+import { casinoAudio } from './utils/sound';
+import { dealerVoice } from './utils/voice';
+
+const RouletteWheel = lazy(() => import('./components/RouletteWheel'));
+const RacetrackPanel = lazy(() => import('./components/RacetrackPanel'));
+const WinningFanPopup = lazy(() => import('./components/WinningFanPopup'));
+
+const DEMO_USERS = [
+  { username: 'vip_player', label: 'Monte Carlo VIP' },
+  { username: 'alex_mercer', label: 'Alex Mercer' },
+  { username: 'elena_v', label: 'Elena Vance' },
+];
+
+const FAVORITE_PRESETS = [
+  {
+    name: 'Lucky 17 & Neighbors',
+    bets: ['17', '32', '5', '20', '22'].map((n) => ({ betType: 'STRAIGHT', numbers: [n] })),
+  },
+  {
+    name: '0 / 00 Basket',
+    bets: [{ betType: 'TOP_LINE', numbers: ['0', '00', '1', '2', '3'] }],
+  },
+  {
+    name: 'Voisins Sector',
+    bets: WHEEL_ORDER.slice(0, 9).map((n) => ({ betType: 'STRAIGHT', numbers: [n] })),
+  },
+  {
+    name: 'High Red + Dozen 3',
+    bets: [
+      { betType: 'RED', numbers: ['1', '3', '5', '7', '9', '12', '14', '16', '18', '19', '21', '23', '25', '27', '30', '32', '34', '36'] },
+      { betType: 'DOZEN', numbers: ['25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36'] },
+    ],
+  },
+];
+
+const STORAGE_KEY = 'roulette_session_v2';
+
+function readSavedSession() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getRingClass(color) {
+  if (color === 'GREEN') return 'border-[#22c55e] text-white';
+  if (color === 'RED') return 'border-[#ef4444] text-white';
+  return 'border-white/85 text-white';
+}
+
+export default function App() {
+  const savedInitial = useMemo(() => readSavedSession(), []);
+  const [username, setUsername] = useState(savedInitial?.username || 'vip_player');
+  const [player, setPlayer] = useState(null);
+  const [gameState, setGameState] = useState(null);
+  const [selectedChip, setSelectedChip] = useState(100);
+  const [chipOffset, setChipOffset] = useState(0);
+  const [betsMap, setBetsMap] = useState(savedInitial?.betsMap || {});
+  const [betStack, setBetStack] = useState(savedInitial?.betStack || []);
+  const [lastSpinBets, setLastSpinBets] = useState(savedInitial?.lastSpinBets || null);
+
+  const [spinning, setSpinning] = useState(false);
+  const [spinId, setSpinId] = useState(0);
+  const [pendingResult, setPendingResult] = useState(null);
+  const [lastResult, setLastResult] = useState(null);
+  const [revealedPocket, setRevealedPocket] = useState(null);
+  const [showResultPopup, setShowResultPopup] = useState(false);
+
+  const [activeView, setActiveView] = useState('wide');
+  const [muted, setMuted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [activeDrawer, setActiveDrawer] = useState(null); // 'info' | 'racetrack' | 'stats' | 'favorites' | null
+
+  const betsMapRef = useRef(betsMap);
+  betsMapRef.current = betsMap;
+  const usernameRef = useRef(username);
+  usernameRef.current = username;
+  const pendingResultRef = useRef(pendingResult);
+  pendingResultRef.current = pendingResult;
+  const spinInFlightRef = useRef(false);
+
+  const bettingOpen = !spinning;
+  const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
+
+  // Persist active bets, user & last spin bets across refreshes
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          username,
+          betsMap,
+          betStack,
+          lastSpinBets,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [username, betsMap, betStack, lastSpinBets]);
+
+  const loadData = useCallback(async (activeUser) => {
+    try {
+      const [stateRes, playerRes] = await Promise.all([
+        fetch('/api/game/state'),
+        fetch(`/api/game/player/${encodeURIComponent(activeUser)}`),
+      ]);
+      if (playerRes.ok) {
+        setPlayer(await playerRes.json());
+      }
+      if (stateRes.ok) {
+        const state = await stateRes.json();
+        setGameState(state);
+        if (state.recentSpins?.length > 0 && !revealedPocket) {
+          setRevealedPocket(state.recentSpins[0].winningPocket);
+        }
+      }
+    } catch {
+      setErrorMsg('Unable to reach backend server on port 8080.');
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData(username);
+  }, [username, loadData]);
+
+  // Dismiss result banner & smoothly return wheel camera to default wide view after reveal
+  useEffect(() => {
+    if (!showResultPopup) return;
+    const timer = setTimeout(() => {
+      setShowResultPopup(false);
+      setActiveView('wide');
+    }, 3600);
+    return () => clearTimeout(timer);
+  }, [showResultPopup]);
+
+  const totalStake = useMemo(
+    () => Object.values(betsMap).reduce((sum, b) => sum + b.stake, 0),
+    [betsMap]
+  );
+
+  const handlePlaceBet = (betType, numbers) => {
+    if (!bettingOpen) return;
+    if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
+      setErrorMsg('Table is currently closed for maintenance.');
+      return;
+    }
+    setErrorMsg('');
+    setShowResultPopup(false);
+    setActiveView('wide');
+    const key = makeBetKey(betType, numbers);
+    casinoAudio.playChipClick();
+
+    setBetsMap((prev) => {
+      const existing = prev[key];
+      const nextStake = (existing ? existing.stake : 0) + selectedChip;
+      return {
+        ...prev,
+        [key]: { betType, numbers, stake: nextStake },
+      };
+    });
+    setBetStack((prev) => [...prev, { key, amount: selectedChip }]);
+  };
+
+  const handlePlaceQuickBets = (items) => {
+    if (!bettingOpen) return;
+    items.forEach(({ betType, numbers }) => handlePlaceBet(betType, numbers));
+  };
+
+  const handleUndo = () => {
+    if (!bettingOpen || betStack.length === 0) return;
+    const last = betStack[betStack.length - 1];
+    casinoAudio.playChipClick();
+    setBetStack((prev) => prev.slice(0, -1));
+    setBetsMap((prev) => {
+      const current = prev[last.key];
+      if (!current) return prev;
+      const remaining = current.stake - last.amount;
+      if (remaining <= 0) {
+        const copy = { ...prev };
+        delete copy[last.key];
+        return copy;
+      }
+      return { ...prev, [last.key]: { ...current, stake: remaining } };
+    });
+  };
+
+  const handleClear = () => {
+    if (!bettingOpen) return;
+    casinoAudio.playChipClick();
+    setBetsMap({});
+    setBetStack([]);
+    setErrorMsg('');
+  };
+
+  const handleDouble = () => {
+    if (!bettingOpen || totalStake === 0) return;
+    casinoAudio.playChipClick();
+    setBetsMap((prev) => {
+      const next = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = { ...v, stake: v.stake * 2 };
+      }
+      return next;
+    });
+  };
+
+  const handleRebet = () => {
+    if (!bettingOpen || !lastSpinBets) return;
+    casinoAudio.playChipClick();
+    setBetsMap(lastSpinBets);
+    setBetStack([]);
+    setErrorMsg('');
+  };
+
+  const handleManualSpin = async () => {
+    if (spinning || spinInFlightRef.current) return;
+    if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
+      setErrorMsg('Table is currently closed for maintenance.');
+      return;
+    }
+
+    spinInFlightRef.current = true;
+    setActiveDrawer(null);
+    setErrorMsg('');
+    setShowResultPopup(false);
+    setActiveView('wide');
+
+    const currentBets = Object.values(betsMapRef.current);
+    if (currentBets.length > 0) {
+      setLastSpinBets(betsMapRef.current);
+    }
+
+    setSpinning(true);
+    dealerVoice.announceBetsClosed();
+
+    try {
+      const res = await fetch('/api/game/spin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: usernameRef.current,
+          clientSeed: 'monte-carlo-vip-seed',
+          bets: currentBets.map((b) => ({
+            betType: b.betType,
+            numbers: b.numbers,
+            stake: b.stake,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        spinInFlightRef.current = false;
+        setSpinning(false);
+        setErrorMsg(data.message || 'Unable to place bet. Check limits or balance.');
+        return;
+      }
+      setPendingResult(data);
+      setSpinId((id) => id + 1);
+    } catch {
+      spinInFlightRef.current = false;
+      setSpinning(false);
+      setErrorMsg('Table connection interrupted. Please try again.');
+    }
+  };
+
+  const handleSpinComplete = useCallback(() => {
+    spinInFlightRef.current = false;
+    setSpinning(false);
+    const res = pendingResultRef.current;
+    if (res) {
+      setLastResult(res);
+      setRevealedPocket(res.winningPocket);
+      setShowResultPopup(true);
+      setBetsMap({});
+      setBetStack([]);
+      if (Number(res.totalPayout) > 0) {
+        casinoAudio.playWinFanfare();
+      }
+      dealerVoice.announceWinningNumber(res.winningPocket, res.pocketColor, res.totalPayout);
+      setPendingResult(null);
+      loadData(usernameRef.current);
+    }
+  }, [loadData]);
+
+  const handleTopUp = async () => {
+    try {
+      const res = await fetch(`/api/game/player/${encodeURIComponent(username)}/topup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 1000 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Top-up failed');
+      setPlayer(data);
+      setErrorMsg('');
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    casinoAudio.muted = next;
+    dealerVoice.setMuted(next);
+    setMuted(next);
+  };
+
+  const toggleDrawer = (name) => {
+    setActiveDrawer((prev) => (prev === name ? null : name));
+  };
+
+  const tableConfig = gameState?.tableConfig;
+  const minDisplay = Math.max(10, Number(tableConfig?.minBet ?? 10));
+  const maxDisplay = Number(tableConfig?.maxBet ?? 5000);
+  const latestSpin = gameState?.recentSpins?.[0];
+  const latestNum = revealedPocket || latestSpin?.winningPocket || '1';
+  const latestColor = getPocketColor(latestNum);
+  const pocketCounts = gameState?.pocketCounts || {};
+  const hotNumbers = (gameState?.hotNumbers || ['1', '0', '21', '22']).slice(0, 4);
+  const coldNumbers = (gameState?.coldNumbers || ['36', '9', '2', '3']).slice(0, 4);
+
+  return (
+    <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#0b0a09] text-white flex flex-col select-none">
+      {/* UPPER STAGE: Art Deco Wallpaper + Mahogany Table Surround + Large 3D Wheel */}
+      <section className="relative h-[clamp(165px,42dvh,450px)] w-full shrink-0 overflow-hidden">
+        <Suspense
+          fallback={
+            <div className="w-full h-full bg-[#070605] flex items-center justify-center">
+              <div className="w-44 h-44 sm:w-56 sm:h-56 rounded-full border-4 border-[#d4b064]/25 bg-radial from-[#2b1309] via-[#120b08] to-[#070605] flex items-center justify-center shadow-2xl">
+                <div className="w-8 h-8 rounded-full border-2 border-[#d4b064]/60 border-t-transparent animate-spin" />
+              </div>
+            </div>
+          }
+        >
+          <RouletteWheel
+            spinning={spinning}
+            targetPocket={pendingResult?.winningPocket || lastResult?.winningPocket}
+            restingPocket={latestSpin?.winningPocket}
+            spinId={spinId}
+            spinDurationMs={8500}
+            activeView={activeView}
+            onActiveViewChange={setActiveView}
+            onSpinComplete={handleSpinComplete}
+          />
+        </Suspense>
+
+        {/* TOP-LEFT CASINO LOGO matching reference image */}
+        <div className="pointer-events-none absolute top-2.5 left-3 sm:left-6 z-30 flex flex-col items-start select-none">
+          <div className="flex items-center gap-1.5 ml-1 sm:ml-2 mb-0.5">
+            <span className="h-[1.5px] w-4 sm:w-6 bg-gradient-to-r from-transparent via-[#e9c46a] to-[#fff2b2]" />
+            <span className="text-[10px] sm:text-xs text-[#f8d778] leading-none -ml-2">▸</span>
+            <span className="font-casino font-bold italic text-sm sm:text-xl tracking-wide text-[#fffaf0] drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] leading-none">
+              American
+            </span>
+            <span className="h-[1.5px] w-6 sm:w-10 bg-gradient-to-r from-[#fff2b2] via-[#e9c46a] to-transparent ml-0.5" />
+          </div>
+          <div className="flex items-center font-display font-extrabold text-xl sm:text-[32px] tracking-[0.04em] leading-none drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]">
+            <span className="bg-gradient-to-b from-[#fff7d6] via-[#e6bd62] to-[#9b6a1c] bg-clip-text text-transparent">
+              R
+            </span>
+            {/* Miniature Roulette Wheel replacing 'O' */}
+            <svg
+              viewBox="0 0 40 40"
+              className="w-5 h-5 sm:w-8 sm:h-8 mx-[1px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
+              aria-hidden="true"
+            >
+              <circle cx="20" cy="20" r="18.5" fill="#18120c" stroke="#e5bd60" strokeWidth="2.4" />
+              <circle cx="20" cy="20" r="14.5" fill="none" stroke="#9b6a1c" strokeWidth="1" />
+              <g>
+                <path d="M20,20 L20,5.5 A14.5,14.5 0 0,1 30.2,9.8 Z" fill="#b91c1c" />
+                <path d="M20,20 L30.2,9.8 A14.5,14.5 0 0,1 34.5,20 Z" fill="#111317" />
+                <path d="M20,20 L34.5,20 A14.5,14.5 0 0,1 30.2,30.2 Z" fill="#b91c1c" />
+                <path d="M20,20 L30.2,30.2 A14.5,14.5 0 0,1 20,34.5 Z" fill="#15803d" />
+                <path d="M20,20 L20,34.5 A14.5,14.5 0 0,1 9.8,30.2 Z" fill="#111317" />
+                <path d="M20,20 L9.8,30.2 A14.5,14.5 0 0,1 5.5,20 Z" fill="#b91c1c" />
+                <path d="M20,20 L5.5,20 A14.5,14.5 0 0,1 9.8,9.8 Z" fill="#111317" />
+                <path d="M20,20 L9.8,9.8 A14.5,14.5 0 0,1 20,5.5 Z" fill="#15803d" />
+              </g>
+              <circle cx="20" cy="20" r="7.5" fill="#2b170a" stroke="#e5bd60" strokeWidth="1.2" />
+              <line x1="20" y1="13" x2="20" y2="27" stroke="#f7dc88" strokeWidth="1.6" />
+              <line x1="13" y1="20" x2="27" y2="20" stroke="#f7dc88" strokeWidth="1.6" />
+              <circle cx="20" cy="20" r="2.6" fill="#fde68a" />
+            </svg>
+            <span className="bg-gradient-to-b from-[#fff7d6] via-[#e6bd62] to-[#9b6a1c] bg-clip-text text-transparent">
+              ULETTE
+            </span>
+          </div>
+        </div>
+
+        {/* TOP-RIGHT HUD PILL + HOT/COLD GLASS PANEL */}
+        <div className="absolute top-2.5 right-2.5 sm:right-5 z-30 flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-black/60 backdrop-blur-md px-3 py-1 shadow-lg">
+              <span className="hidden xs:inline sm:inline text-[10px] sm:text-[11px] font-semibold tracking-[0.14em] uppercase text-slate-200">
+                American Roulette
+              </span>
+              <span
+                className={`font-mono-num font-bold text-xs sm:text-sm leading-none ${
+                  latestColor === 'RED'
+                    ? 'text-[#ef4444]'
+                    : latestColor === 'GREEN'
+                    ? 'text-[#22c55e]'
+                    : 'text-white'
+                }`}
+              >
+                {latestNum}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={toggleMute}
+              title={muted ? 'Unmute audio' : 'Mute audio'}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/15 bg-black/60 backdrop-blur-md hover:bg-black/80 text-white flex items-center justify-center transition cursor-pointer shadow-lg"
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          <div className="hidden sm:block w-[188px] md:w-[206px] rounded-xl border border-white/15 bg-black/60 backdrop-blur-md px-3 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.75)]">
+            <div className="flex items-center justify-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-white uppercase mb-2">
+              <span className="text-xs leading-none" aria-hidden="true">🔥</span>
+              <span>HOT NUMBERS</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {hotNumbers.map((num, i) => {
+                const c = getPocketColor(num);
+                return (
+                  <div key={`${num}-${i}`} className="flex flex-col items-center">
+                    <span
+                      className={`w-7 h-7 md:w-8 md:h-8 rounded-full border-2 bg-[#101214]/90 flex items-center justify-center font-mono-num text-[11px] md:text-xs font-bold shadow-md ${getRingClass(
+                        c
+                      )}`}
+                    >
+                      {num}
+                    </span>
+                    <span className="mt-1 font-mono-num text-[10px] font-semibold text-slate-200 leading-none">
+                      {pocketCounts[num] ?? 0}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="border-t border-white/12 my-2" />
+
+            <div className="flex items-center justify-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-white uppercase mb-2">
+              <span className="text-xs leading-none text-sky-300" aria-hidden="true">❄️</span>
+              <span>COLD NUMBERS</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {coldNumbers.map((num, i) => {
+                const c = getPocketColor(num);
+                return (
+                  <div key={`${num}-${i}`} className="flex flex-col items-center">
+                    <span
+                      className={`w-7 h-7 md:w-8 md:h-8 rounded-full border-2 bg-[#101214]/90 flex items-center justify-center font-mono-num text-[11px] md:text-xs font-bold shadow-md ${getRingClass(
+                        c
+                      )}`}
+                    >
+                      {num}
+                    </span>
+                    <span className="mt-1 font-mono-num text-[10px] font-semibold text-slate-200 leading-none">
+                      {pocketCounts[num] ?? 0}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Floating Winning Result Fan Overlay positioned neatly over lower divider so zoomed wheel stays visible */}
+        {showResultPopup && lastResult && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-1 z-40 flex items-end justify-center">
+            <Suspense fallback={null}>
+              <WinningFanPopup
+                result={lastResult}
+                visible={showResultPopup}
+                onClose={() => {
+                  setShowResultPopup(false);
+                  setActiveView('wide');
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+      </section>
+
+      {/* SCULPTED WALNUT & BRASS TABLE DIVIDER RAIL */}
+      <div className="relative z-30 h-[9px] w-full shrink-0 table-divider-rail" />
+
+      {/* LOWER STAGE: Emerald Green Baize Casino Felt + Perspective Grid + Single-Line Bottom Bar */}
+      <main className="relative flex-1 min-h-0 casino-felt flex flex-col justify-between px-2.5 sm:px-5 py-1.5 sm:py-2 overflow-hidden">
+        {/* Discrete Error Banner (only if triggered) */}
+        {errorMsg && (
+          <div className="absolute top-1.5 left-1/2 -translate-x-1/2 z-40 rounded-full border border-rose-500/50 bg-rose-950/90 px-4 py-0.5 text-[11px] font-medium text-rose-200 shadow-xl">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Mobile Compact Balance / Limit Strip (< md) */}
+        <div className="flex md:hidden items-center justify-between text-[10px] font-mono-num text-slate-200 px-1 shrink-0">
+          <span>MIN ₹{formatMoney(minDisplay)} • MAX ₹{formatMoney(maxDisplay)}</span>
+          <span className="text-[#fde68a] font-semibold">
+            BAL ₹{formatMoney(player?.balance)}
+            {totalStake > 0 ? ` | BET ₹${formatMoney(totalStake)}` : ''}
+          </span>
+        </div>
+
+        {/* Desktop/Tablet Floating Left Limits & Balance (matching reference image) */}
+        <div className="hidden md:grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 md:absolute md:left-5 md:bottom-[64px] z-20 pointer-events-none text-[11px] leading-snug tracking-wide">
+          <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MIN</span>
+          <span className="font-mono-num font-semibold text-white/95">₹{formatMoney(minDisplay)}</span>
+
+          <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MAX</span>
+          <span className="font-mono-num font-semibold text-white/95">₹{formatMoney(maxDisplay)}</span>
+
+          <span className="text-[10px] uppercase text-[#d4b064] font-semibold self-baseline mt-0.5">BALANCE</span>
+          <span className="font-mono-num font-bold text-sm text-[#fff3c4] self-baseline mt-0.5">
+            ₹{formatMoney(player?.balance)}
+            {totalStake > 0 ? (
+              <span className="ml-2 text-[11px] font-semibold text-amber-300">
+                (BET ₹{formatMoney(totalStake)})
+              </span>
+            ) : null}
+          </span>
+        </div>
+
+        {/* CENTER 3D PERSPECTIVE BETTING FELT */}
+        <div className="flex-1 min-h-0 flex items-center justify-center w-full max-w-[1320px] mx-auto">
+          <BettingTable
+            betsMap={betsMap}
+            onPlaceBet={handlePlaceBet}
+            winningPocket={revealedPocket}
+            disabled={spinning}
+          />
+        </div>
+
+        {/* RESPONSIVE BOTTOM CONTROL BAR */}
+        <div className="relative z-30 shrink-0 w-full flex flex-wrap md:flex-nowrap items-center justify-between gap-y-1.5 gap-x-1.5 sm:gap-3 pt-1 pb-0.5">
+          {/* LEFT: 4 Dark Gold-Rimmed Round Utility Buttons */}
+          <div className="order-2 md:order-1 flex items-center gap-2 sm:gap-2.5">
+            {[
+              {
+                id: 'info',
+                title: 'Table Info & Account',
+                icon: <span className="font-serif italic font-bold text-sm sm:text-base leading-none">i</span>,
+              },
+              {
+                id: 'racetrack',
+                title: 'Racetrack Call Bets',
+                icon: (
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <circle cx="5" cy="7" r="1.2" fill="currentColor" stroke="none" />
+                    <line x1="9" y1="7" x2="19" y2="7" />
+                    <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+                    <line x1="9" y1="12" x2="19" y2="12" />
+                    <circle cx="5" cy="17" r="1.2" fill="currentColor" stroke="none" />
+                    <line x1="9" y1="17" x2="19" y2="17" />
+                  </svg>
+                ),
+              },
+              {
+                id: 'stats',
+                title: 'Statistics & History',
+                icon: (
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor">
+                    <rect x="4" y="13" width="3.5" height="7" rx="0.8" />
+                    <rect x="10.2" y="6" width="3.5" height="14" rx="0.8" />
+                    <rect x="16.5" y="10" width="3.5" height="10" rx="0.8" />
+                  </svg>
+                ),
+              },
+              {
+                id: 'favorites',
+                title: 'Favorite Bets',
+                icon: <Star className="w-4 h-4 fill-current" />,
+              },
+            ].map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => toggleDrawer(btn.id)}
+                title={btn.title}
+                aria-label={btn.title}
+                className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full border flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition hover:scale-105 cursor-pointer ${
+                  activeDrawer === btn.id
+                    ? 'border-[#fde68a] bg-[#cfa854] text-slate-950'
+                    : 'border-[#cfa854]/60 bg-[#111513]/90 hover:bg-[#1b221e] text-white'
+                }`}
+              >
+                {btn.icon}
+              </button>
+            ))}
+          </div>
+
+          {/* CENTER: Realistic Chip Rack Carousel */}
+          <div className="order-1 md:order-2 w-full md:w-auto flex items-center justify-center gap-1.5 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={() => setChipOffset((o) => Math.max(0, o - 1))}
+              disabled={chipOffset === 0}
+              aria-label="Previous chips"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/60 bg-[#111513]/85 text-white hover:bg-[#1f2622] disabled:opacity-40 flex items-center justify-center transition cursor-pointer shadow-md"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-1.5 sm:gap-2.5">
+              {visibleChips.map((chip) => {
+                const active = selectedChip === chip.value;
+                return (
+                  <button
+                    key={chip.value}
+                    type="button"
+                    onClick={() => {
+                      casinoAudio.playChipClick();
+                      setSelectedChip(chip.value);
+                    }}
+                    title={`Select ₹${chip.label} chip`}
+                    className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${
+                      active
+                        ? 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-base scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.9)]'
+                        : 'w-9 h-9 sm:w-10 sm:h-10 text-[10px] sm:text-xs opacity-95 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
+                    }`}
+                    style={{
+                      backgroundColor: chip.bg,
+                      border: `3.5px dashed ${chip.rim}`,
+                      boxShadow: `inset 0 0 0 2.5px ${chip.inner}, 0 5px 12px rgba(0,0,0,0.8)`,
+                      color: chip.text,
+                    }}
+                  >
+                    <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">{chip.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setChipOffset((o) => Math.min(CHIPS.length - 5, o + 1))}
+              disabled={chipOffset >= CHIPS.length - 5}
+              aria-label="Next chips"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/60 bg-[#111513]/85 text-white hover:bg-[#1f2622] disabled:opacity-40 flex items-center justify-center transition cursor-pointer shadow-md"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* RIGHT: Gold-Bordered Action Pill + Glowing Green SPIN Button */}
+          <div className="order-3 flex items-center gap-2 sm:gap-3 ml-auto md:ml-0">
+            <div className="flex items-center gap-1 rounded-full bg-black/65 border border-[#cfa854]/55 px-1.5 py-1 shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
+              <button
+                type="button"
+                onClick={handleDouble}
+                disabled={!bettingOpen || totalStake === 0}
+                title="Double all bets (2x)"
+                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-[#fde68a] disabled:opacity-40 font-mono-num text-[11px] font-bold flex items-center justify-center transition cursor-pointer"
+              >
+                2x
+              </button>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!bettingOpen || betStack.length === 0}
+                title="Undo last chip"
+                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClear}
+                disabled={!bettingOpen || totalStake === 0}
+                title="Clear all bets"
+                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRebet}
+                disabled={!bettingOpen || !lastSpinBets}
+                title="Rebet previous spin"
+                className="w-8 h-8 rounded-full border border-white/15 bg-[#161a18] hover:bg-[#232a26] text-white disabled:opacity-40 flex items-center justify-center transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleManualSpin}
+              disabled={spinning}
+              title={spinning ? 'Wheel is spinning...' : 'Click to spin wheel'}
+              aria-label="Spin Wheel"
+              className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
+                spinning
+                  ? 'border-amber-400/60 bg-gradient-to-b from-[#253027] to-[#111712] opacity-75 cursor-wait scale-95 shadow-lg'
+                  : 'border-[#86efac] bg-gradient-to-b from-[#34d027] via-[#1ea117] to-[#0f6b0c] shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+              }`}
+            >
+              <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
+                {spinning ? (
+                  <path
+                    d="M24 8 A16 16 0 1 1 10.5 32.5"
+                    fill="none"
+                    stroke="#bef264"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    className="animate-spin origin-center"
+                  />
+                ) : (
+                  <polygon points="16,10 38,24 16,38" fill="#ffffff" />
+                )}
+              </svg>
+              <span className="font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider text-white uppercase leading-none mt-0.5 drop-shadow">
+                {spinning ? 'LIVE' : 'SPIN'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* FLOATING POPOVER DRAWERS FOR THE 4 UTILITY BUTTONS */}
+        {activeDrawer === 'racetrack' && (
+          <div className="absolute bottom-20 left-4 z-40 w-[350px] max-w-[92vw]">
+            <Suspense fallback={null}>
+              <RacetrackPanel onPlaceQuickBets={handlePlaceQuickBets} disabled={spinning} />
+            </Suspense>
+          </div>
+        )}
+
+        {activeDrawer === 'favorites' && (
+          <div className="absolute bottom-20 left-4 z-40 w-[290px] rounded-2xl border border-white/15 bg-black/85 backdrop-blur-md p-3.5 shadow-2xl space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                Favorite Bet Presets
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {FAVORITE_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                disabled={spinning}
+                onClick={() => {
+                  handlePlaceQuickBets(preset.bets);
+                  setActiveDrawer(null);
+                }}
+                className="w-full text-left rounded-xl border border-white/10 bg-white/5 hover:bg-emerald-700/35 px-3 py-2 text-xs font-medium text-slate-100 transition cursor-pointer"
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {activeDrawer === 'stats' && (
+          <div className="absolute bottom-20 left-4 z-40 w-[340px] max-w-[92vw] rounded-2xl border border-white/15 bg-black/85 backdrop-blur-md p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                Recent Spins & Distribution
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(gameState?.recentSpins || []).slice(0, 16).map((s) => {
+                const c = s.pocketColor || getPocketColor(s.winningPocket);
+                return (
+                  <span
+                    key={s.roundNumber}
+                    className={`w-7 h-7 rounded font-mono-num text-xs font-bold flex items-center justify-center ${
+                      c === 'GREEN'
+                        ? 'bg-emerald-700 text-white'
+                        : c === 'RED'
+                        ? 'bg-[#a6221d] text-white'
+                        : 'bg-[#121619] text-slate-100 border border-white/15'
+                    }`}
+                  >
+                    {s.winningPocket}
+                  </span>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-mono-num">
+              <div className="rounded-lg bg-[#a6221d]/30 border border-red-400/25 py-1.5">
+                RED: {gameState?.colorDistribution?.RED ?? 0}
+              </div>
+              <div className="rounded-lg bg-white/5 border border-white/15 py-1.5">
+                BLACK: {gameState?.colorDistribution?.BLACK ?? 0}
+              </div>
+              <div className="rounded-lg bg-emerald-700/30 border border-emerald-400/25 py-1.5">
+                0/00: {gameState?.colorDistribution?.GREEN ?? 0}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeDrawer === 'info' && (
+          <div className="absolute bottom-20 left-4 z-40 w-[340px] max-w-[92vw] rounded-2xl border border-white/15 bg-black/90 backdrop-blur-md p-4 shadow-2xl space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                Table & Account
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[10px] uppercase tracking-wider text-slate-400">
+                Active Player
+              </label>
+              <select
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="w-full rounded-lg border border-white/15 bg-black/70 px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+              >
+                {DEMO_USERS.map((u) => (
+                  <option key={u.username} value={u.username}>
+                    {u.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2">
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Balance</div>
+                <div className="font-mono-num text-sm font-bold text-amber-300">
+                  INR {formatMoney(player?.balance)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleTopUp}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> +1,000 INR
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-300 space-y-0.5 border-t border-white/10 pt-2">
+              <div>Straight Up: 35:1 • Split: 17:1 • Street: 11:1</div>
+              <div>Corner: 8:1 • Basket (0,00,1,2,3): 6:1 • Six Line: 5:1</div>
+              <div>Dozens & Columns: 2:1 • Red/Black/Even/Odd/1-18/19-36: 1:1</div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
