@@ -101,15 +101,17 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
   let hitCooldown = 0;
   let fretCooldown = 0;
   let settled = false;
+  let settledUnwrappedIdx = 0;
   let capturedIdx = -1;
   let settleStep = SIM_STEPS;
 
   for (let i = 0; i <= SIM_STEPS; i++) {
     const tNorm = i / SIM_STEPS;
+    const curBaseY = ballSurfaceCenterY(r);
     frames[i] = {
       theta,
       r,
-      y: ballSurfaceCenterY(r) + yOffset,
+      y: curBaseY + yOffset,
       omega,
     };
     if (i === SIM_STEPS) break;
@@ -126,9 +128,10 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
     if (settled) {
       r += (POCKET_REST_R - r) * Math.min(1, 10 * dt);
       const curRel = theta + rotNow;
-      const offset = shortestAngleDiff(curRel, capturedIdx * SEG_ANGLE);
-      const nextOffset = offset * Math.exp(-8.5 * dt);
-      theta = capturedIdx * SEG_ANGLE + nextOffset - rotNext;
+      const targetAngle = settledUnwrappedIdx * SEG_ANGLE;
+      const offset = shortestAngleDiff(curRel, targetAngle);
+      const nextOffset = offset * Math.exp(-9.0 * dt);
+      theta = targetAngle + nextOffset - rotNext;
       omega = omegaRotor;
       yOffset = 0;
       continue;
@@ -263,8 +266,10 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
             });
           }
         } else if (movingIntoWall) {
-          const wallPos = Math.sign(inPocket) * fretLimit;
-          theta = pIdx * SEG_ANGLE + wallPos - rotNext;
+          if (Math.abs(inPocket) <= fretLimit + 0.016) {
+            const wallPos = Math.sign(inPocket) * fretLimit;
+            theta = pIdx * SEG_ANGLE + wallPos - rotNext;
+          }
           omega = omegaRotor - curOmegaRel * 0.58;
           if (Math.abs(curOmegaRel) > 0.18) {
             vy = Math.max(vy, Math.min(0.36, Math.abs(curOmegaRel) * 0.22));
@@ -294,8 +299,15 @@ function simulateBallTrajectory({ startBallAngle, omega0, startRotY, rotorDelta 
       ) {
         settled = true;
         settleStep = i;
+        settledUnwrappedIdx = pIdx;
         capturedIdx = ((pIdx % 38) + 38) % 38;
       }
+    }
+
+    // Preserve world-Y continuity across lip/ring transitions while airborne
+    const newBaseY = ballSurfaceCenterY(r);
+    if (yOffset > 0 && newBaseY !== curBaseY) {
+      yOffset = Math.max(0, yOffset + curBaseY - newBaseY);
     }
 
     if (yOffset > 0 || vy > 0) {
@@ -666,7 +678,8 @@ export default function RouletteWheel({
         }
 
         if (t >= 1) {
-          s.ballAngle = spin.targetIdx * SEG_ANGLE - s.rotY;
+          const rawFinal = spin.targetIdx * SEG_ANGLE - s.rotY;
+          s.ballAngle = rawFinal + Math.round((s.ballAngle - rawFinal) / TWO_PI) * TWO_PI;
           s.ballRadius = POCKET_REST_R;
           s.ballY = POCKET_REST_Y;
           s.activeSpin = null;
