@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { apiUrl } from '../utils/api';
 
 export default function ProvablyFairModal({
   open,
@@ -21,7 +22,7 @@ export default function ProvablyFairModal({
     setVerifying(true);
     setVerifyError('');
     try {
-      const res = await fetch('/api/game/verify', {
+      const res = await fetch(apiUrl('/api/game/verify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

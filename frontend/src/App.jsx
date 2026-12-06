@@ -20,6 +20,7 @@ import {
   getPocketColor,
   makeBetKey,
 } from './utils/americanRoulette';
+import { apiUrl } from './utils/api';
 import { casinoAudio } from './utils/sound';
 import { dealerVoice } from './utils/voice';
 
@@ -185,12 +186,12 @@ export default function App() {
   const loadData = useCallback(
     async (activeUser, skipWalletBoot = false) => {
       try {
-        const statePromise = fetch('/api/game/state');
+        const statePromise = fetch(apiUrl('/api/game/state'));
         let playerPromise = null;
 
         if (isOperatorSession) {
           if (!skipWalletBoot) {
-            playerPromise = fetch('/api/game/session/boot', {
+            playerPromise = fetch(apiUrl('/api/game/session/boot'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -207,7 +208,7 @@ export default function App() {
             });
           }
         } else {
-          playerPromise = fetch(`/api/game/player/${encodeURIComponent(activeUser)}`);
+          playerPromise = fetch(apiUrl(`/api/game/player/${encodeURIComponent(activeUser)}`));
         }
 
         const [stateRes, playerRes] = await Promise.all([
@@ -388,7 +389,7 @@ export default function App() {
     dealerVoice.announceBetsClosed();
 
     try {
-      const res = await fetch('/api/game/spin', {
+      const res = await fetch(apiUrl('/api/game/spin'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -466,7 +467,7 @@ export default function App() {
 
   const handleTopUp = async () => {
     try {
-      const res = await fetch(`/api/game/player/${encodeURIComponent(username)}/topup`, {
+      const res = await fetch(apiUrl(`/api/game/player/${encodeURIComponent(username)}/topup`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ amount: 1000 }),

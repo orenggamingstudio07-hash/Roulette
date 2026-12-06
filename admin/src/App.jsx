@@ -14,6 +14,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
+import { apiUrl } from './utils/api';
 
 const WHEEL_ORDER = [
   '0', '28', '9', '26', '30', '11', '7', '20', '32', '17',
@@ -68,9 +69,9 @@ export default function App() {
     try {
       setError('');
       const [dRes, pRes, cRes] = await Promise.all([
-        fetch('/api/admin/dashboard'),
-        fetch('/api/admin/players'),
-        fetch('/api/admin/config'),
+        fetch(apiUrl('/api/admin/dashboard')),
+        fetch(apiUrl('/api/admin/players')),
+        fetch(apiUrl('/api/admin/config')),
       ]);
       if (dRes.ok) setDashboard(await dRes.json());
       if (pRes.ok) setPlayers(await pRes.json());
@@ -86,7 +87,7 @@ export default function App() {
 
   const handlePlayerAdjust = async (id, balanceDelta, status) => {
     try {
-      const res = await fetch(`/api/admin/players/${id}`, {
+      const res = await fetch(apiUrl(`/api/admin/players/${id}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ balanceDelta, status }),
@@ -106,7 +107,7 @@ export default function App() {
     setSavingConfig(true);
     setError('');
     try {
-      const res = await fetch('/api/admin/config', {
+      const res = await fetch(apiUrl('/api/admin/config'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
