@@ -584,13 +584,12 @@ export default function App() {
                 American Roulette
               </span>
               <span
-                className={`font-mono-num font-bold text-xs sm:text-sm leading-none ${
-                  latestColor === 'RED'
-                    ? 'text-[#ef4444]'
-                    : latestColor === 'GREEN'
+                className={`font-mono-num font-bold text-xs sm:text-sm leading-none ${latestColor === 'RED'
+                  ? 'text-[#ef4444]'
+                  : latestColor === 'GREEN'
                     ? 'text-[#22c55e]'
                     : 'text-white'
-                }`}
+                  }`}
               >
                 {latestNum}
               </span>
@@ -799,11 +798,10 @@ export default function App() {
                 onClick={() => toggleDrawer(btn.id)}
                 title={btn.title}
                 aria-label={btn.title}
-                className={`w-[30px] h-[30px] sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full border flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition hover:scale-105 cursor-pointer shrink-0 ${
-                  activeDrawer === btn.id
-                    ? 'border-[#fde68a] bg-[#cfa854] text-slate-950'
-                    : 'border-[#cfa854]/60 bg-[#111513]/90 hover:bg-[#1b221e] text-white'
-                }`}
+                className={`w-[30px] h-[30px] sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full border flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition hover:scale-105 cursor-pointer shrink-0 ${activeDrawer === btn.id
+                  ? 'border-[#fde68a] bg-[#cfa854] text-slate-950'
+                  : 'border-[#cfa854]/60 bg-[#111513]/90 hover:bg-[#1b221e] text-white'
+                  }`}
               >
                 {btn.icon}
               </button>
@@ -834,11 +832,10 @@ export default function App() {
                       setSelectedChip(chip.value);
                     }}
                     title={`Select ₹${chip.label} chip`}
-                    className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${
-                      active
-                        ? 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-base scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.9)]'
-                        : 'w-9 h-9 sm:w-10 sm:h-10 text-[10px] sm:text-xs opacity-95 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
-                    }`}
+                    className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${active
+                      ? 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-base scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.9)]'
+                      : 'w-9 h-9 sm:w-10 sm:h-10 text-[10px] sm:text-xs opacity-95 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
+                      }`}
                     style={{
                       backgroundColor: chip.bg,
                       border: `3.5px dashed ${chip.rim}`,
@@ -872,15 +869,14 @@ export default function App() {
               !walletReady
                 ? 'Connecting wallet...'
                 : spinning
-                ? 'Wheel is spinning...'
-                : 'Click to spin wheel'
+                  ? 'Wheel is spinning...'
+                  : 'Click to spin wheel'
             }
             aria-label="Spin Wheel"
-            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
-              spinning
-                ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
-                : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
-            }`}
+            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${spinning
+              ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
+              : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+              }`}
           >
             <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
               {spinning ? (
@@ -900,11 +896,10 @@ export default function App() {
               )}
             </svg>
             <span
-              className={`font-display md:font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${
-                spinning
-                  ? 'text-[#fde68a]'
-                  : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
-              }`}
+              className={`font-display md:font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${spinning
+                ? 'text-[#fde68a]'
+                : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
+                }`}
             >
               {spinning ? 'LIVE' : 'SPIN'}
             </span>
@@ -1013,13 +1008,12 @@ export default function App() {
                 return (
                   <span
                     key={s.roundNumber}
-                    className={`w-7 h-7 rounded font-mono-num text-xs font-bold flex items-center justify-center ${
-                      c === 'GREEN'
-                        ? 'bg-emerald-700 text-white'
-                        : c === 'RED'
+                    className={`w-7 h-7 rounded font-mono-num text-xs font-bold flex items-center justify-center ${c === 'GREEN'
+                      ? 'bg-emerald-700 text-white'
+                      : c === 'RED'
                         ? 'bg-[#a6221d] text-white'
                         : 'bg-[#121619] text-slate-100 border border-white/15'
-                    }`}
+                      }`}
                   >
                     {s.winningPocket}
                   </span>
