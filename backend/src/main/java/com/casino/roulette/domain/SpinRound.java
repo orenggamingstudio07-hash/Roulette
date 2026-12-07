@@ -42,6 +42,8 @@ public class SpinRound {
 
     private String playerUsername;
 
+    private String sessionId;
+
     private List<BetRecord> bets = new ArrayList<>();
 
     private Instant createdAt = Instant.now();
@@ -74,6 +76,8 @@ public class SpinRound {
     public void setPlayerId(String playerId) { this.playerId = playerId; }
     public String getPlayerUsername() { return playerUsername; }
     public void setPlayerUsername(String playerUsername) { this.playerUsername = playerUsername; }
+    public String getSessionId() { return sessionId; }
+    public void setSessionId(String sessionId) { this.sessionId = sessionId; }
     public List<BetRecord> getBets() { return bets; }
     public void setBets(List<BetRecord> bets) { this.bets = bets; }
     public void addBet(BetRecord bet) {

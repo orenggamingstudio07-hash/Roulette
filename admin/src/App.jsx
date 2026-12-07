@@ -436,7 +436,11 @@ export default function App() {
                         {isOpen && (
                           <tr className="bg-slate-950/60">
                             <td colSpan={8} className="px-6 py-4 space-y-3">
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px] font-mono-num">
+                              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-[11px] font-mono-num">
+                                <div className="rounded-lg bg-slate-900 p-2.5 border border-slate-800">
+                                  <div className="text-slate-400 mb-0.5">Session ID</div>
+                                  <div className="break-all text-sky-300">{r.sessionId || '—'}</div>
+                                </div>
                                 <div className="rounded-lg bg-slate-900 p-2.5 border border-slate-800">
                                   <div className="text-slate-400 mb-0.5">Server Seed Hash</div>
                                   <div className="break-all text-emerald-300">{r.serverSeedHash}</div>
@@ -470,6 +474,9 @@ export default function App() {
                                         <span className="font-semibold text-white">{b.betType}</span>
                                         <div className="text-[10px] font-mono-num text-slate-400 truncate max-w-[180px]">
                                           [{b.numbersCsv}]
+                                        </div>
+                                        <div className="text-[10px] font-mono-num text-slate-500 truncate max-w-[180px]" title={b.id}>
+                                          Bet ID: {b.id}
                                         </div>
                                       </div>
                                       <div className="text-right font-mono-num">

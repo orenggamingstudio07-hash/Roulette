@@ -43,6 +43,7 @@ public final class AdminDtos {
             String id,
             long roundNumber,
             String username,
+            String sessionId,
             String winningPocket,
             PocketColor pocketColor,
             BigDecimal totalBetAmount,

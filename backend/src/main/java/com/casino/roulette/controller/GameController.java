@@ -57,4 +57,14 @@ public class GameController {
     public List<RecentSpinDto> history(@RequestParam(defaultValue = "20") int limit) {
         return gameService.getHistory(limit);
     }
+
+    @GetMapping("/bet-history")
+    public List<BetHistoryItemDto> betHistory(
+            @RequestParam(required = false) String username,
+            @RequestParam(required = false) String partnerCode,
+            @RequestParam(required = false) String sessionId,
+            @RequestParam(defaultValue = "100") int limit
+    ) {
+        return gameService.getBetHistory(username, partnerCode, sessionId, limit);
+    }
 }

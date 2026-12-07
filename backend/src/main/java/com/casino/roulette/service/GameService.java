@@ -298,10 +298,11 @@ public class GameService {
         String roundId = existingIntent != null ? existingIntent.roundId() : "rnd" + nextRoundNum;
         String gidPart = hasText(request.gid()) ? request.gid().trim() : "0";
         String tranId = existingIntent != null ? existingIntent.tranId() : gidPart + "-" + roundId + "-1";
+        String sessionId = existingIntent != null ? existingIntent.sessionId() : resolveSessionId(request);
 
         if (idempotencyKey != null && existingIntent == null) {
             existingIntent = new PendingSpinIntent(
-                    nextRoundNum, roundId, tranId, serverSeed, serverSeedHash, nonce, wheelIndex, null
+                    nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, null
             );
             pendingOperatorSpins.put(idempotencyKey, existingIntent);
         }
@@ -318,6 +319,7 @@ public class GameService {
         round.setNonce(nonce);
         round.setPlayerId(player.getId());
         round.setPlayerUsername(player.getUsername());
+        round.setSessionId(sessionId);
 
         for (ValidatedBet vb : validatedBets) {
             boolean won = vb.numbers().contains(winningPocket);
@@ -407,7 +409,7 @@ public class GameService {
             );
             if (idempotencyKey != null) {
                 pendingOperatorSpins.put(idempotencyKey, new PendingSpinIntent(
-                        nextRoundNum, roundId, tranId, serverSeed, serverSeedHash, nonce, wheelIndex, spinResponse
+                        nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, spinResponse
                 ));
             }
             return spinResponse;
@@ -495,6 +497,49 @@ public class GameService {
                 .toList();
     }
 
+    public List<BetHistoryItemDto> getBetHistory(String username, String partnerCode, String sessionId, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        PageRequest page = PageRequest.of(0, safeLimit);
+
+        List<SpinRound> rounds;
+        if (hasText(username)) {
+            String playerKey = resolvePlayerKey(username, partnerCode);
+            rounds = spinRoundRepository.findByPlayerUsernameOrderByRoundNumberDesc(playerKey, page);
+        } else if (hasText(sessionId)) {
+            rounds = spinRoundRepository.findBySessionIdOrderByRoundNumberDesc(sessionId.trim(), page);
+        } else {
+            rounds = spinRoundRepository.findAllByOrderByRoundNumberDesc(page);
+        }
+
+        String sessionFilter = hasText(sessionId) ? sessionId.trim() : null;
+        return rounds.stream()
+                .filter(r -> sessionFilter == null || sessionFilter.equals(r.getSessionId()))
+                .flatMap(r -> r.getBets().stream().map(b -> {
+                    List<String> numbers = hasText(b.getNumbersCsv())
+                            ? Arrays.asList(b.getNumbersCsv().split(","))
+                            : List.of();
+                    BigDecimal stake = b.getStake() == null ? BigDecimal.ZERO : b.getStake();
+                    BigDecimal payout = b.getPayout() == null ? BigDecimal.ZERO : b.getPayout();
+                    return new BetHistoryItemDto(
+                            b.getId(),
+                            r.getSessionId(),
+                            r.getRoundNumber(),
+                            r.getPlayerUsername(),
+                            b.getBetType(),
+                            numbers,
+                            stake,
+                            payout,
+                            payout.subtract(stake).setScale(2, RoundingMode.HALF_UP),
+                            b.isWon(),
+                            r.getWinningPocket(),
+                            r.getPocketColor(),
+                            b.getCreatedAt() != null ? b.getCreatedAt() : r.getCreatedAt()
+                    );
+                }))
+                .limit(safeLimit)
+                .toList();
+    }
+
     private TableConfig getOrCreateConfig() {
         return tableConfigRepository.findById(TableConfig.SINGLETON_ID).orElseGet(() -> {
             TableConfig tc = new TableConfig();
@@ -545,12 +590,20 @@ public class GameService {
         return (partnerCode.trim() + "__" + cleanUser).toLowerCase(Locale.ROOT);
     }
 
+    private static String resolveSessionId(SpinRequest request) {
+        if (hasText(request.sessionId())) return request.sessionId().trim();
+        if (hasText(request.extsess())) return request.extsess().trim();
+        if (hasText(request.token())) return request.token().trim();
+        return "sess-" + UUID.randomUUID();
+    }
+
     private record ValidatedBet(BetType betType, List<String> numbers, BigDecimal stake) {}
 
     private record PendingSpinIntent(
             long roundNumber,
             String roundId,
             String tranId,
+            String sessionId,
             String serverSeed,
             String serverSeedHash,
             long nonce,

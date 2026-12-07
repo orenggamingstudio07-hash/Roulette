@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   ChevronLeft,
   ChevronRight,
+  History,
   Home,
   Plus,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import BettingTable from './components/BettingTable';
+import BetHistoryPage from './components/BetHistoryPage';
 import {
   CHIPS,
   WHEEL_ORDER,
@@ -73,8 +75,30 @@ function readLaunchSession() {
     currency: (params.get('currency')?.trim() || 'INR').toUpperCase(),
     lang: (params.get('lang')?.trim() || 'en').toLowerCase(),
     extsess: params.get('extsess')?.trim() || null,
+    sessionId: params.get('session_id')?.trim() || null,
     closeUrl: params.get('close_url')?.trim() || null,
   };
+}
+
+function resolveClientSessionId(launchSession) {
+  if (launchSession?.sessionId) return launchSession.sessionId;
+  if (launchSession?.extsess) return launchSession.extsess;
+  if (launchSession?.token) return launchSession.token;
+  if (typeof window === 'undefined') return 'sess-server';
+  const key = 'roulette_client_session_id';
+  try {
+    let existing = window.sessionStorage.getItem(key);
+    if (!existing) {
+      existing =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `sess-${crypto.randomUUID()}`
+          : `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(key, existing);
+    }
+    return existing;
+  } catch {
+    return `sess-${Date.now()}`;
+  }
 }
 
 function isSafeCloseUrl(url) {
@@ -120,6 +144,7 @@ function getRingClass(color) {
 
 export default function App() {
   const launchSession = useMemo(() => readLaunchSession(), []);
+  const sessionId = useMemo(() => resolveClientSessionId(launchSession), [launchSession]);
   const isOperatorSession = Boolean(launchSession.token && launchSession.partnerCode);
   const currency = launchSession.currency || 'INR';
   const currencySymbol = getCurrencySymbol(currency);
@@ -152,6 +177,32 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeDrawer, setActiveDrawer] = useState(null); // 'info' | 'racetrack' | 'stats' | 'favorites' | null
+  const [showBetHistory, setShowBetHistory] = useState(
+    () => typeof window !== 'undefined' && window.location.hash === '#/bet-history'
+  );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setShowBetHistory(window.location.hash === '#/bet-history');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const openBetHistory = useCallback(() => {
+    setActiveDrawer(null);
+    if (typeof window !== 'undefined' && window.location.hash !== '#/bet-history') {
+      window.location.hash = '#/bet-history';
+    }
+    setShowBetHistory(true);
+  }, []);
+
+  const closeBetHistory = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.hash === '#/bet-history') {
+      window.location.hash = '';
+    }
+    setShowBetHistory(false);
+  }, []);
 
   const betsMapRef = useRef(betsMap);
   betsMapRef.current = betsMap;
@@ -407,6 +458,7 @@ export default function App() {
           extsess: launchSession.extsess,
           userId: launchSession.userId,
           clientSpinId: activeClientSpinId,
+          sessionId,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -503,6 +555,18 @@ export default function App() {
   const hotNumbers = (gameState?.hotNumbers || ['1', '0', '21', '22']).slice(0, 4);
   const coldNumbers = (gameState?.coldNumbers || ['36', '9', '2', '3']).slice(0, 4);
 
+  if (showBetHistory) {
+    return (
+      <BetHistoryPage
+        username={username}
+        partnerCode={launchSession.partnerCode}
+        sessionId={sessionId}
+        currencySymbol={currencySymbol}
+        onBack={closeBetHistory}
+      />
+    );
+  }
+
   return (
     <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#0b0a09] text-white flex flex-col select-none">
       {/* UPPER STAGE: Art Deco Wallpaper + Mahogany Table Surround + Large 3D Wheel */}
@@ -594,6 +658,16 @@ export default function App() {
                 {latestNum}
               </span>
             </div>
+            <button
+              type="button"
+              onClick={openBetHistory}
+              title="Bet History"
+              aria-label="Bet History"
+              className="h-7 sm:h-8 rounded-full border border-[#cfa854]/55 bg-black/60 backdrop-blur-md hover:bg-[#cfa854]/25 text-[#fde68a] px-2.5 flex items-center gap-1.5 text-[11px] font-semibold transition cursor-pointer shadow-lg"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Bet History</span>
+            </button>
             <button
               type="button"
               onClick={toggleMute}
@@ -1031,6 +1105,14 @@ export default function App() {
                 0/00: {gameState?.colorDistribution?.GREEN ?? 0}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={openBetHistory}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#cfa854]/55 bg-[#cfa854]/15 hover:bg-[#cfa854]/25 px-3 py-2 text-xs font-semibold text-[#fde68a] transition cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>View Full Bet History</span>
+            </button>
           </div>
         )}
 

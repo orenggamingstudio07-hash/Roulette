@@ -165,6 +165,7 @@ public class AdminService {
                 r.getId(),
                 r.getRoundNumber(),
                 r.getPlayerUsername(),
+                r.getSessionId(),
                 r.getWinningPocket(),
                 r.getPocketColor(),
                 r.getTotalBetAmount(),

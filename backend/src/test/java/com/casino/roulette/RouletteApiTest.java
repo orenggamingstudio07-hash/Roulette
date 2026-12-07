@@ -39,7 +39,16 @@ class RouletteApiTest {
                 List.of(
                         new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00")),
                         new BetRequest(BetType.TOP_LINE, List.of("0", "00", "1", "2", "3"), new BigDecimal("5.00"))
-                )
+                ),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "sess-test-123"
         );
 
         SpinResponse res = gameService.spin(req);
@@ -65,5 +74,14 @@ class RouletteApiTest {
 
         var dash = adminService.getDashboardStats();
         assertTrue(dash.totalSpins() >= 16);
+
+        var betHistory = gameService.getBetHistory("vip_player", null, "sess-test-123", 20);
+        assertEquals(2, betHistory.size());
+        for (var item : betHistory) {
+            assertEquals("sess-test-123", item.sessionId());
+            assertNotNull(item.betId());
+            assertFalse(item.betId().isBlank());
+            assertEquals(res.roundNumber(), item.roundNumber());
+        }
     }
 }

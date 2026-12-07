@@ -52,14 +52,15 @@ public final class GameDtos {
             String gameCode,
             String extsess,
             String userId,
-            String clientSpinId
+            String clientSpinId,
+            String sessionId
     ) {
         public SpinRequest(String username, String clientSeed, List<BetRequest> bets) {
-            this(username, clientSeed, bets, null, null, null, null, null, null, null, null);
+            this(username, clientSeed, bets, null, null, null, null, null, null, null, null, null);
         }
 
         public SpinRequest(String username, String clientSeed, List<BetRequest> bets, Long roundNumber) {
-            this(username, clientSeed, bets, roundNumber, null, null, null, null, null, null, null);
+            this(username, clientSeed, bets, roundNumber, null, null, null, null, null, null, null, null);
         }
 
         public SpinRequest(
@@ -73,7 +74,23 @@ public final class GameDtos {
                 String gameCode,
                 String extsess
         ) {
-            this(username, clientSeed, bets, roundNumber, token, partnerCode, gid, gameCode, extsess, null, null);
+            this(username, clientSeed, bets, roundNumber, token, partnerCode, gid, gameCode, extsess, null, null, null);
+        }
+
+        public SpinRequest(
+                String username,
+                String clientSeed,
+                List<BetRequest> bets,
+                Long roundNumber,
+                String token,
+                String partnerCode,
+                String gid,
+                String gameCode,
+                String extsess,
+                String userId,
+                String clientSpinId
+        ) {
+            this(username, clientSeed, bets, roundNumber, token, partnerCode, gid, gameCode, extsess, userId, clientSpinId, null);
         }
     }
 
@@ -119,6 +136,22 @@ public final class GameDtos {
             PocketColor pocketColor,
             BigDecimal totalBetAmount,
             BigDecimal totalPayoutAmount,
+            Instant createdAt
+    ) {}
+
+    public record BetHistoryItemDto(
+            String betId,
+            String sessionId,
+            long roundNumber,
+            String username,
+            BetType betType,
+            List<String> numbers,
+            BigDecimal stake,
+            BigDecimal payout,
+            BigDecimal netProfit,
+            boolean won,
+            String winningPocket,
+            PocketColor pocketColor,
             Instant createdAt
     ) {}
 

@@ -11,5 +11,9 @@ public interface SpinRoundRepository extends MongoRepository<SpinRound, String>,
 
     List<SpinRound> findAllByOrderByRoundNumberDesc(Pageable pageable);
 
+    List<SpinRound> findByPlayerUsernameOrderByRoundNumberDesc(String playerUsername, Pageable pageable);
+
+    List<SpinRound> findBySessionIdOrderByRoundNumberDesc(String sessionId, Pageable pageable);
+
     Optional<SpinRound> findTopByOrderByRoundNumberDesc();
 }
