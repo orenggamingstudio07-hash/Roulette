@@ -33,6 +33,7 @@ class RouletteApiTest {
         var stateBefore = gameService.getGameState();
         assertNotNull(stateBefore.currentServerSeedHash());
 
+        String testSessionId = "sess-test-" + java.util.UUID.randomUUID();
         SpinRequest req = new SpinRequest(
                 "vip_player",
                 "my-custom-seed",
@@ -48,7 +49,7 @@ class RouletteApiTest {
                 null,
                 null,
                 null,
-                "sess-test-123"
+                testSessionId
         );
 
         SpinResponse res = gameService.spin(req);
@@ -75,10 +76,10 @@ class RouletteApiTest {
         var dash = adminService.getDashboardStats();
         assertTrue(dash.totalSpins() >= 16);
 
-        var betHistory = gameService.getBetHistory("vip_player", null, "sess-test-123", 20);
+        var betHistory = gameService.getBetHistory("vip_player", null, testSessionId, 20);
         assertEquals(2, betHistory.size());
         for (var item : betHistory) {
-            assertEquals("sess-test-123", item.sessionId());
+            assertEquals(testSessionId, item.sessionId());
             assertNotNull(item.betId());
             assertFalse(item.betId().isBlank());
             assertEquals(res.roundNumber(), item.roundNumber());

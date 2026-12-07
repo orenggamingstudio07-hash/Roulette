@@ -39,12 +39,13 @@ public class OperationsWalletClient {
     private static final int MAX_TRANSIENT_ATTEMPTS = 3;
 
     private final RestClient restClient;
+    private final String baseUrl;
     private final String internalKey;
     private final ObjectMapper objectMapper;
 
     @Autowired
     public OperationsWalletClient(
-            @Value("${operations.wallet.base-url:https://operations.dpbossking.com}") String baseUrl,
+            @Value("${operations.wallet.base-url:}") String baseUrl,
             @Value("${operations.wallet.internal-key:}") String internalKey,
             @Value("${operations.wallet.connect-timeout-ms:5000}") long connectTimeoutMs,
             @Value("${operations.wallet.read-timeout-ms:12000}") long readTimeoutMs,
@@ -55,6 +56,7 @@ public class OperationsWalletClient {
         requestFactory.setReadTimeout(Duration.ofMillis(Math.max(1000L, readTimeoutMs)));
 
         String normalizedBase = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        this.baseUrl = normalizedBase;
         this.restClient = RestClient.builder()
                 .baseUrl(normalizedBase)
                 .requestFactory(requestFactory)
@@ -64,14 +66,14 @@ public class OperationsWalletClient {
     }
 
     public boolean isConfigured() {
-        return !internalKey.isBlank();
+        return !baseUrl.isBlank() && !internalKey.isBlank();
     }
 
     /**
      * Fetches initial authoritative balance (opType 2051).
      */
     public BigDecimal fetchBalance(String token, String partnerCode) {
-        requireInternalKey();
+        requireConfigured();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("token", token);
         body.put("partner_code", partnerCode);
@@ -96,7 +98,7 @@ public class OperationsWalletClient {
             int ttype,
             String roundId
     ) {
-        requireInternalKey();
+        requireConfigured();
         Map<String, Object> body = new LinkedHashMap<>();
         if (token != null && !token.isBlank()) {
             body.put("token", token);
@@ -146,7 +148,10 @@ public class OperationsWalletClient {
         );
     }
 
-    private void requireInternalKey() {
+    private void requireConfigured() {
+        if (baseUrl.isBlank()) {
+            throw new IllegalStateException("Operations OPERATIONS_BASE_URL is not configured on the game backend.");
+        }
         if (internalKey.isBlank()) {
             throw new IllegalStateException("Operations INTERNAL_SERVICE_KEY is not configured on the game backend.");
         }
