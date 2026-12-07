@@ -97,6 +97,7 @@ class OperationsWalletIntegrationTest {
     @DynamicPropertySource
     static void registerProps(DynamicPropertyRegistry registry) {
         registry.add("spring.mongodb.uri", () -> "mongodb://127.0.0.1:27017/roulette_test_db");
+        registry.add("operations.wallet.enabled", () -> "true");
         registry.add("operations.wallet.base-url", () -> "http://127.0.0.1:" + mockOpsServer.getAddress().getPort());
         registry.add("operations.wallet.internal-key", () -> "test-secret-key");
     }
@@ -109,7 +110,15 @@ class OperationsWalletIntegrationTest {
 
     @Test
     void bootSpinRetryRefundAndErrorPlaybook() {
+        assertTrue(walletClient.isEnabled());
         assertTrue(walletClient.isConfigured());
+        assertTrue(gameService.getGameState().opsEnabled());
+        assertThrows(IllegalStateException.class, () -> gameService.getOrCreatePlayer("demo_user"));
+        assertThrows(IllegalStateException.class, () -> gameService.spin(new SpinRequest(
+                "demo_user",
+                "seed-no-ops",
+                List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00")))
+        )));
         transferMode.set("OK");
         fail502Count.set(0);
         transferRequests.clear();

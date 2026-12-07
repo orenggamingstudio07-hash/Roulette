@@ -7,6 +7,7 @@ import com.casino.roulette.engine.ProvablyFairRng;
 import com.casino.roulette.repository.PlayerRepository;
 import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
@@ -15,7 +16,6 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class GameService {
@@ -23,26 +23,37 @@ public class GameService {
     private static final long BETTING_MS = 15_000L;
     private static final long SPIN_MS = 11_500L;
     private static final long RESULT_MS = 5_500L;
+    private static final int MAX_PENDING_INTENTS = 5_000;
 
     private final PlayerRepository playerRepository;
     private final TableConfigRepository tableConfigRepository;
     private final SpinRoundRepository spinRoundRepository;
     private final ProvablyFairRng rng;
     private final OperationsWalletClient operationsWalletClient;
-    private final Map<String, PendingSpinIntent> pendingOperatorSpins = new ConcurrentHashMap<>();
+    private final String defaultGid;
+    private final Map<String, PendingSpinIntent> pendingOperatorSpins = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, PendingSpinIntent> eldest) {
+                    return size() > MAX_PENDING_INTENTS;
+                }
+            }
+    );
 
     public GameService(
             PlayerRepository playerRepository,
             TableConfigRepository tableConfigRepository,
             SpinRoundRepository spinRoundRepository,
             ProvablyFairRng rng,
-            OperationsWalletClient operationsWalletClient
+            OperationsWalletClient operationsWalletClient,
+            @Value("${provider.default-gid:1001}") String defaultGid
     ) {
         this.playerRepository = playerRepository;
         this.tableConfigRepository = tableConfigRepository;
         this.spinRoundRepository = spinRoundRepository;
         this.rng = rng;
         this.operationsWalletClient = operationsWalletClient;
+        this.defaultGid = hasText(defaultGid) ? defaultGid.trim() : "1001";
     }
 
     public synchronized GameStateResponse getGameState() {
@@ -140,7 +151,8 @@ public class GameService {
                 roundPhase,
                 phaseRemainingMs,
                 config.getActiveRoundNumber(),
-                activeSpin
+                activeSpin,
+                operationsWalletClient.isEnabled()
         );
     }
 
@@ -149,9 +161,9 @@ public class GameService {
                 request.token().trim(),
                 request.partnerCode().trim()
         );
-        String rawName = (request.username() == null || request.username().isBlank())
-                ? "player"
-                : request.username().trim();
+        String rawName = hasText(request.username())
+                ? request.username().trim()
+                : (hasText(request.userId()) ? request.userId().trim() : "player");
         String playerKey = resolvePlayerKey(rawName, request.partnerCode());
 
         Player player = playerRepository.findByUsername(playerKey)
@@ -178,6 +190,9 @@ public class GameService {
     }
 
     public PlayerDto getOrCreatePlayer(String username) {
+        if (operationsWalletClient.isEnabled()) {
+            throw new IllegalStateException("Standalone demo wallet is disabled when OPS_ENABLED=true.");
+        }
         String normalized = username.trim().toLowerCase(Locale.ROOT);
         Player player = playerRepository.findByUsername(normalized)
                 .orElseGet(() -> {
@@ -191,6 +206,9 @@ public class GameService {
     }
 
     public PlayerDto topUpPlayer(String username, TopUpRequest request) {
+        if (operationsWalletClient.isEnabled()) {
+            throw new IllegalStateException("Demo top-up is disabled when OPS_ENABLED=true.");
+        }
         String normalized = username.trim().toLowerCase(Locale.ROOT);
         Player player = playerRepository.findByUsername(normalized)
                 .orElseThrow(() -> new NoSuchElementException("Player not found: " + username));
@@ -219,6 +237,9 @@ public class GameService {
         }
 
         boolean operatorMode = hasText(request.token()) && hasText(request.partnerCode());
+        if (operationsWalletClient.isEnabled() && !operatorMode) {
+            throw new IllegalStateException("Operator session (token and partnerCode) is required when OPS_ENABLED=true.");
+        }
         String normalizedUser = resolvePlayerKey(request.username(), request.partnerCode());
         Player player = operatorMode
                 ? playerRepository.findByUsername(normalizedUser).orElseGet(() -> {
@@ -296,8 +317,8 @@ public class GameService {
                 ? existingIntent.roundNumber()
                 : spinRoundRepository.findMaxRoundNumber() + 1;
         String roundId = existingIntent != null ? existingIntent.roundId() : "rnd" + nextRoundNum;
-        String gidPart = hasText(request.gid()) ? request.gid().trim() : "0";
-        String tranId = existingIntent != null ? existingIntent.tranId() : gidPart + "-" + roundId + "-1";
+        String effectiveGid = hasText(request.gid()) ? request.gid().trim() : defaultGid;
+        String tranId = existingIntent != null ? existingIntent.tranId() : effectiveGid + "-" + roundId + "-1";
         String sessionId = existingIntent != null ? existingIntent.sessionId() : resolveSessionId(request);
 
         if (idempotencyKey != null && existingIntent == null) {
@@ -351,7 +372,7 @@ public class GameService {
                         request.token().trim(),
                         request.partnerCode().trim(),
                         request.userId(),
-                        request.gid(),
+                        effectiveGid,
                         totalStake,
                         totalPayout,
                         "spin",
@@ -420,7 +441,7 @@ public class GameService {
                             request.token().trim(),
                             request.partnerCode().trim(),
                             request.userId(),
-                            request.gid(),
+                            effectiveGid,
                             totalStake,
                             roundId
                     );

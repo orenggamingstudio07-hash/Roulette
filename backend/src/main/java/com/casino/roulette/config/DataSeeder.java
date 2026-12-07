@@ -6,6 +6,7 @@ import com.casino.roulette.engine.ProvablyFairRng;
 import com.casino.roulette.repository.PlayerRepository;
 import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
@@ -21,17 +22,20 @@ public class DataSeeder implements CommandLineRunner {
     private final PlayerRepository playerRepository;
     private final SpinRoundRepository spinRoundRepository;
     private final ProvablyFairRng rng;
+    private final boolean opsEnabled;
 
     public DataSeeder(
             TableConfigRepository tableConfigRepository,
             PlayerRepository playerRepository,
             SpinRoundRepository spinRoundRepository,
-            ProvablyFairRng rng
+            ProvablyFairRng rng,
+            @Value("${operations.wallet.enabled:false}") boolean opsEnabled
     ) {
         this.tableConfigRepository = tableConfigRepository;
         this.playerRepository = playerRepository;
         this.spinRoundRepository = spinRoundRepository;
         this.rng = rng;
+        this.opsEnabled = opsEnabled;
     }
 
     @Override
@@ -54,7 +58,7 @@ public class DataSeeder implements CommandLineRunner {
             tableConfigRepository.save(config);
         }
 
-        if (playerRepository.count() == 0) {
+        if (!opsEnabled && playerRepository.count() == 0) {
             Player vip = createPlayer("vip_player", "Monte Carlo VIP", "10000.00", "2450.00", "2280.00");
             Player highRoller = createPlayer("alex_mercer", "Alex Mercer", "25000.00", "8200.00", "7650.00");
             Player guest = createPlayer("elena_v", "Elena Vance", "5000.00", "1100.00", "980.00");

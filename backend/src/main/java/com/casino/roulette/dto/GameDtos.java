@@ -187,7 +187,8 @@ public final class GameDtos {
             String roundPhase,
             long phaseRemainingMs,
             long currentRoundNumber,
-            SpinResponse activeSpin
+            SpinResponse activeSpin,
+            boolean opsEnabled
     ) {}
 
     public record TopUpRequest(

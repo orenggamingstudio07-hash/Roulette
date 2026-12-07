@@ -152,10 +152,13 @@ export default function App() {
 
   const savedInitial = useMemo(() => readSavedSession(), []);
   const [username, setUsername] = useState(
-    launchSession.username || savedInitial?.username || 'vip_player'
+    launchSession.username ||
+      launchSession.userId ||
+      (isOperatorSession ? 'player' : savedInitial?.username || 'vip_player')
   );
   const [player, setPlayer] = useState(null);
-  const [walletReady, setWalletReady] = useState(!isOperatorSession);
+  const [walletReady, setWalletReady] = useState(false);
+  const [opsSessionRequired, setOpsSessionRequired] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [gameState, setGameState] = useState(null);
   const [selectedChip, setSelectedChip] = useState(100);
@@ -210,15 +213,17 @@ export default function App() {
   usernameRef.current = username;
   const pendingResultRef = useRef(pendingResult);
   pendingResultRef.current = pendingResult;
+  const revealedPocketRef = useRef(revealedPocket);
+  revealedPocketRef.current = revealedPocket;
   const spinInFlightRef = useRef(false);
   const pendingSpinIdRef = useRef(null);
 
   const bettingOpen = !spinning && walletReady && !sessionExpired;
   const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
 
-  // Persist active bets, user & last spin bets across refreshes (standalone mode)
+  // Persist active bets, user & last spin bets across refreshes (standalone mode only)
   useEffect(() => {
-    if (isOperatorSession) return;
+    if (isOperatorSession || gameState?.opsEnabled) return;
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -232,7 +237,7 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-  }, [isOperatorSession, username, betsMap, betStack, lastSpinBets]);
+  }, [isOperatorSession, gameState?.opsEnabled, username, betsMap, betStack, lastSpinBets]);
 
   const loadData = useCallback(
     async (activeUser, skipWalletBoot = false) => {
@@ -240,26 +245,22 @@ export default function App() {
         const statePromise = fetch(apiUrl('/api/game/state'));
         let playerPromise = null;
 
-        if (isOperatorSession) {
-          if (!skipWalletBoot) {
-            playerPromise = fetch(apiUrl('/api/game/session/boot'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                token: launchSession.token,
-                partnerCode: launchSession.partnerCode,
-                gid: launchSession.gid,
-                gameCode: launchSession.gameCode,
-                username: activeUser,
-                userId: launchSession.userId,
-                currency: launchSession.currency,
-                lang: launchSession.lang,
-                extsess: launchSession.extsess,
-              }),
-            });
-          }
-        } else {
-          playerPromise = fetch(apiUrl(`/api/game/player/${encodeURIComponent(activeUser)}`));
+        if (isOperatorSession && !skipWalletBoot) {
+          playerPromise = fetch(apiUrl('/api/game/session/boot'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              token: launchSession.token,
+              partnerCode: launchSession.partnerCode,
+              gid: launchSession.gid,
+              gameCode: launchSession.gameCode,
+              username: activeUser,
+              userId: launchSession.userId,
+              currency: launchSession.currency,
+              lang: launchSession.lang,
+              extsess: launchSession.extsess,
+            }),
+          });
         }
 
         const [stateRes, playerRes] = await Promise.all([
@@ -267,29 +268,50 @@ export default function App() {
           playerPromise || Promise.resolve(null),
         ]);
 
-        if (playerRes) {
-          const pData = await playerRes.json().catch(() => ({}));
-          if (playerRes.ok) {
-            setPlayer(pData);
-            if (isOperatorSession) {
-              setWalletReady(true);
-              setSessionExpired(false);
-              setErrorMsg('');
-            }
-          } else if (isOperatorSession) {
-            setWalletReady(false);
-            if (isSessionExpiredResponse(playerRes.status, pData)) {
-              setSessionExpired(true);
-            }
-            setErrorMsg(pData.message || 'Unable to verify operator wallet balance.');
+        let state = null;
+        if (stateRes.ok) {
+          state = await stateRes.json();
+          setGameState(state);
+          if (state.recentSpins?.length > 0 && !revealedPocketRef.current) {
+            setRevealedPocket(state.recentSpins[0].winningPocket);
           }
         }
 
-        if (stateRes.ok) {
-          const state = await stateRes.json();
-          setGameState(state);
-          if (state.recentSpins?.length > 0 && !revealedPocket) {
-            setRevealedPocket(state.recentSpins[0].winningPocket);
+        if (isOperatorSession) {
+          if (playerRes) {
+            const pData = await playerRes.json().catch(() => ({}));
+            if (playerRes.ok) {
+              setPlayer(pData);
+              setWalletReady(true);
+              setOpsSessionRequired(false);
+              setSessionExpired(false);
+              setErrorMsg('');
+            } else {
+              setWalletReady(false);
+              if (isSessionExpiredResponse(playerRes.status, pData)) {
+                setSessionExpired(true);
+              }
+              setErrorMsg(pData.message || 'Unable to verify operator wallet balance.');
+            }
+          }
+        } else if (state?.opsEnabled) {
+          setPlayer(null);
+          setWalletReady(false);
+          setOpsSessionRequired(true);
+          setErrorMsg('Operator session required. Please launch this game from the lobby.');
+        } else if (stateRes.ok) {
+          const standaloneRes = await fetch(
+            apiUrl(`/api/game/player/${encodeURIComponent(activeUser)}`)
+          );
+          const pData = await standaloneRes.json().catch(() => ({}));
+          if (standaloneRes.ok) {
+            setPlayer(pData);
+            setWalletReady(true);
+            setOpsSessionRequired(false);
+            setErrorMsg('');
+          } else {
+            setWalletReady(false);
+            setErrorMsg(pData.message || 'Unable to load player wallet.');
           }
         }
       } catch {
@@ -299,7 +321,7 @@ export default function App() {
         setErrorMsg('Unable to reach game backend server.');
       }
     },
-    [isOperatorSession, launchSession, revealedPocket]
+    [isOperatorSession, launchSession]
   );
 
   useEffect(() => {
@@ -357,6 +379,10 @@ export default function App() {
     casinoAudio.playChipClick();
     pendingSpinIdRef.current = null;
     setBetStack((prev) => prev.slice(0, -1));
+    if (last.snapshot) {
+      setBetsMap(last.snapshot);
+      return;
+    }
     setBetsMap((prev) => {
       const current = prev[last.key];
       if (!current) return prev;
@@ -383,6 +409,7 @@ export default function App() {
     if (!bettingOpen || totalStake === 0) return;
     casinoAudio.playChipClick();
     pendingSpinIdRef.current = null;
+    setBetStack((prev) => [...prev, { snapshot: betsMapRef.current }]);
     setBetsMap((prev) => {
       const next = {};
       for (const [k, v] of Object.entries(prev)) {
@@ -396,15 +423,15 @@ export default function App() {
     if (!bettingOpen || !lastSpinBets) return;
     casinoAudio.playChipClick();
     pendingSpinIdRef.current = null;
+    setBetStack((prev) => [...prev, { snapshot: betsMapRef.current }]);
     setBetsMap(lastSpinBets);
-    setBetStack([]);
     setErrorMsg('');
   };
 
   const handleManualSpin = async () => {
-    if (spinning || spinInFlightRef.current || sessionExpired) return;
-    if (isOperatorSession && !walletReady) {
-      setErrorMsg('Wallet session is still initializing.');
+    if (spinning || spinInFlightRef.current || sessionExpired || opsSessionRequired) return;
+    if ((isOperatorSession || gameState?.opsEnabled) && !walletReady) {
+      setErrorMsg('Wallet session is not ready.');
       return;
     }
     if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
@@ -413,7 +440,7 @@ export default function App() {
     }
 
     const currentBets = Object.values(betsMapRef.current);
-    if (isOperatorSession && currentBets.length === 0) {
+    if ((isOperatorSession || gameState?.opsEnabled) && currentBets.length === 0) {
       setErrorMsg('Place at least one bet before spinning.');
       return;
     }
@@ -546,7 +573,7 @@ export default function App() {
   };
 
   const tableConfig = gameState?.tableConfig;
-  const minDisplay = Math.max(10, Number(tableConfig?.minBet ?? 10));
+  const minDisplay = Number(tableConfig?.minBet ?? 1);
   const maxDisplay = Number(tableConfig?.maxBet ?? 5000);
   const latestSpin = gameState?.recentSpins?.[0];
   const latestNum = revealedPocket || latestSpin?.winningPocket || '1';
@@ -905,7 +932,7 @@ export default function App() {
                       casinoAudio.playChipClick();
                       setSelectedChip(chip.value);
                     }}
-                    title={`Select ₹${chip.label} chip`}
+                    title={`Select ${currencySymbol}${chip.label} chip`}
                     className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${active
                       ? 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-base scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.9)]'
                       : 'w-9 h-9 sm:w-10 sm:h-10 text-[10px] sm:text-xs opacity-95 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
@@ -1130,7 +1157,7 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {isOperatorSession ? (
+            {isOperatorSession || gameState?.opsEnabled ? (
               <div className="rounded-lg bg-white/5 px-3 py-2 space-y-1">
                 <div className="text-[10px] uppercase tracking-wider text-slate-400">
                   Active Player
@@ -1139,7 +1166,7 @@ export default function App() {
                   {player?.displayName || username}
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  Partner: {launchSession.partnerCode} • Currency: {currency}
+                  Partner: {launchSession.partnerCode || '—'} • Currency: {currency}
                 </div>
               </div>
             ) : (
@@ -1167,7 +1194,7 @@ export default function App() {
                   {currency} {formatMoney(player?.balance)}
                 </div>
               </div>
-              {!isOperatorSession && (
+              {!isOperatorSession && !gameState?.opsEnabled && (
                 <button
                   type="button"
                   onClick={handleTopUp}
@@ -1186,24 +1213,29 @@ export default function App() {
         )}
       </main>
 
-      {/* SESSION EXPIRED / INVALID MODAL (ERR-0011 / 0012 / 0013) */}
-      {sessionExpired && (
+      {/* SESSION EXPIRED / OPERATOR LAUNCH REQUIRED MODAL */}
+      {(sessionExpired || opsSessionRequired) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-sm rounded-2xl border border-[#cfa854]/55 bg-[#12110f] p-5 text-center shadow-2xl space-y-3">
             <h2 className="font-display text-lg font-bold text-[#fde68a]">
-              Session Expired
+              {sessionExpired ? 'Session Expired' : 'Operator Session Required'}
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              {errorMsg || 'Your gaming session is invalid or has expired. Please return to the lobby to relaunch.'}
+              {errorMsg ||
+                (sessionExpired
+                  ? 'Your gaming session is invalid or has expired. Please return to the lobby to relaunch.'
+                  : 'This table requires an authenticated operator launch session (token and partner_code).')}
             </p>
-            <button
-              type="button"
-              onClick={() => exitGame(safeCloseUrl)}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#241503] shadow-lg hover:brightness-110 transition cursor-pointer"
-            >
-              <Home className="w-4 h-4" />
-              <span>Return to Lobby</span>
-            </button>
+            {(sessionExpired || safeCloseUrl) && (
+              <button
+                type="button"
+                onClick={() => exitGame(safeCloseUrl)}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#241503] shadow-lg hover:brightness-110 transition cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                <span>Return to Lobby</span>
+              </button>
+            )}
           </div>
         </div>
       )}

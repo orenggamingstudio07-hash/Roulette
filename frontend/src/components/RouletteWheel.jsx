@@ -498,7 +498,7 @@ export default function RouletteWheel({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -738,6 +738,22 @@ export default function RouletteWheel({
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('pointermove', handlePointerMove);
+      scene.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            for (const val of Object.values(mat)) {
+              if (val && typeof val.dispose === 'function') val.dispose();
+            }
+            mat.dispose();
+          }
+        }
+      });
+      burlTex.dispose();
+      tableDeckTex.dispose();
+      mahoganyConeTex.dispose();
+      pocketTex.dispose();
       envRT.dispose();
       renderer.dispose();
     };

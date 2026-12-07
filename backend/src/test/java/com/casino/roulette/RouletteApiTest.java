@@ -18,7 +18,10 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-@TestPropertySource(properties = "spring.mongodb.uri=mongodb://127.0.0.1:27017/roulette_test_db")
+@TestPropertySource(properties = {
+        "spring.mongodb.uri=mongodb://127.0.0.1:27017/roulette_test_db",
+        "operations.wallet.enabled=false"
+})
 class RouletteApiTest {
 
     @Autowired

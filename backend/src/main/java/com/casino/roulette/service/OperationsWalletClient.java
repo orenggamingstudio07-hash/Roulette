@@ -39,12 +39,14 @@ public class OperationsWalletClient {
     private static final int MAX_TRANSIENT_ATTEMPTS = 3;
 
     private final RestClient restClient;
+    private final boolean enabled;
     private final String baseUrl;
     private final String internalKey;
     private final ObjectMapper objectMapper;
 
     @Autowired
     public OperationsWalletClient(
+            @Value("${operations.wallet.enabled:false}") boolean enabled,
             @Value("${operations.wallet.base-url:}") String baseUrl,
             @Value("${operations.wallet.internal-key:}") String internalKey,
             @Value("${operations.wallet.connect-timeout-ms:5000}") long connectTimeoutMs,
@@ -56,6 +58,7 @@ public class OperationsWalletClient {
         requestFactory.setReadTimeout(Duration.ofMillis(Math.max(1000L, readTimeoutMs)));
 
         String normalizedBase = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        this.enabled = enabled;
         this.baseUrl = normalizedBase;
         this.restClient = RestClient.builder()
                 .baseUrl(normalizedBase)
@@ -65,8 +68,12 @@ public class OperationsWalletClient {
         this.objectMapper = objectMapper;
     }
 
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     public boolean isConfigured() {
-        return !baseUrl.isBlank() && !internalKey.isBlank();
+        return enabled && !baseUrl.isBlank() && !internalKey.isBlank();
     }
 
     /**
@@ -149,8 +156,11 @@ public class OperationsWalletClient {
     }
 
     private void requireConfigured() {
+        if (!enabled) {
+            throw new IllegalStateException("Operations wallet integration is disabled (OPS_ENABLED=false).");
+        }
         if (baseUrl.isBlank()) {
-            throw new IllegalStateException("Operations OPERATIONS_BASE_URL is not configured on the game backend.");
+            throw new IllegalStateException("Operations OPERATIONS_API_URL is not configured on the game backend.");
         }
         if (internalKey.isBlank()) {
             throw new IllegalStateException("Operations INTERNAL_SERVICE_KEY is not configured on the game backend.");
