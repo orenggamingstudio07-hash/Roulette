@@ -77,7 +77,7 @@ export default function App() {
       if (pRes.ok) setPlayers(await pRes.json());
       if (cRes.ok) setConfig(await cRes.json());
     } catch {
-      setError('Cannot connect to Spring Boot backend on port 8080.');
+      setError('Cannot connect to backend server.');
     }
   }, []);
 
@@ -183,9 +183,10 @@ export default function App() {
             </button>
             <a
               href={
-                typeof window !== 'undefined'
+                import.meta.env.VITE_PLAYER_URL ||
+                (typeof window !== 'undefined'
                   ? `${window.location.protocol}//${window.location.hostname}:5173`
-                  : 'http://localhost:5173'
+                  : 'http://localhost:5173')
               }
               target="_blank"
               rel="noreferrer"

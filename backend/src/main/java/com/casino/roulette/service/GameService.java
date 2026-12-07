@@ -30,7 +30,10 @@ public class GameService {
     private final SpinRoundRepository spinRoundRepository;
     private final ProvablyFairRng rng;
     private final OperationsWalletClient operationsWalletClient;
+    private final String providerCode;
+    private final String providerGameCode;
     private final String defaultGid;
+    private final String defaultCurrency;
     private final Map<String, PendingSpinIntent> pendingOperatorSpins = Collections.synchronizedMap(
             new LinkedHashMap<>(256, 0.75f, true) {
                 @Override
@@ -46,14 +49,20 @@ public class GameService {
             SpinRoundRepository spinRoundRepository,
             ProvablyFairRng rng,
             OperationsWalletClient operationsWalletClient,
-            @Value("${provider.default-gid:1001}") String defaultGid
+            @Value("${provider.code:AMERICAN_ROULETTE_VIP}") String providerCode,
+            @Value("${provider.game-code:american_roulette}") String providerGameCode,
+            @Value("${provider.default-gid:1001}") String defaultGid,
+            @Value("${provider.default-currency:INR}") String defaultCurrency
     ) {
         this.playerRepository = playerRepository;
         this.tableConfigRepository = tableConfigRepository;
         this.spinRoundRepository = spinRoundRepository;
         this.rng = rng;
         this.operationsWalletClient = operationsWalletClient;
+        this.providerCode = hasText(providerCode) ? providerCode.trim() : "AMERICAN_ROULETTE_VIP";
+        this.providerGameCode = hasText(providerGameCode) ? providerGameCode.trim() : "american_roulette";
         this.defaultGid = hasText(defaultGid) ? defaultGid.trim() : "1001";
+        this.defaultCurrency = hasText(defaultCurrency) ? defaultCurrency.trim().toUpperCase(Locale.ROOT) : "INR";
     }
 
     public synchronized GameStateResponse getGameState() {
@@ -152,7 +161,11 @@ public class GameService {
                 phaseRemainingMs,
                 config.getActiveRoundNumber(),
                 activeSpin,
-                operationsWalletClient.isEnabled()
+                operationsWalletClient.isEnabled(),
+                providerCode,
+                providerGameCode,
+                defaultGid,
+                defaultCurrency
         );
     }
 

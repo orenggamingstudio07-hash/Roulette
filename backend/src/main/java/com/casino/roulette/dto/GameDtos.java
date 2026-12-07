@@ -200,7 +200,11 @@ public final class GameDtos {
             long phaseRemainingMs,
             long currentRoundNumber,
             SpinResponse activeSpin,
-            boolean opsEnabled
+            boolean opsEnabled,
+            String providerCode,
+            String gameCode,
+            String defaultGid,
+            String defaultCurrency
     ) {}
 
     public record TopUpRequest(

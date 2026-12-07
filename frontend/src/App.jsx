@@ -63,7 +63,7 @@ const STORAGE_KEY = 'roulette_session_v2';
 
 function readLaunchSession() {
   if (typeof window === 'undefined') {
-    return { currency: 'INR', lang: 'en' };
+    return { currency: null, lang: 'en' };
   }
   const params = new URLSearchParams(window.location.search);
   return {
@@ -73,7 +73,7 @@ function readLaunchSession() {
     gameCode: params.get('game_code')?.trim() || null,
     username: params.get('username')?.trim() || null,
     userId: params.get('user_id')?.trim() || null,
-    currency: (params.get('currency')?.trim() || 'INR').toUpperCase(),
+    currency: params.get('currency')?.trim()?.toUpperCase() || null,
     lang: (params.get('lang')?.trim() || 'en').toLowerCase(),
     extsess: params.get('extsess')?.trim() || null,
     sessionId: params.get('session_id')?.trim() || null,
@@ -147,8 +147,6 @@ export default function App() {
   const launchSession = useMemo(() => readLaunchSession(), []);
   const sessionId = useMemo(() => resolveClientSessionId(launchSession), [launchSession]);
   const isOperatorSession = Boolean(launchSession.token && launchSession.partnerCode);
-  const currency = launchSession.currency || 'INR';
-  const currencySymbol = getCurrencySymbol(currency);
   const safeCloseUrl = isSafeCloseUrl(launchSession.closeUrl) ? launchSession.closeUrl : null;
 
   const savedInitial = useMemo(() => readSavedSession(), []);
@@ -163,6 +161,8 @@ export default function App() {
   const [opsSessionRequired, setOpsSessionRequired] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [gameState, setGameState] = useState(null);
+  const currency = launchSession.currency || gameState?.defaultCurrency || 'INR';
+  const currencySymbol = getCurrencySymbol(currency);
   const [selectedChip, setSelectedChip] = useState(100);
   const [chipOffset, setChipOffset] = useState(0);
   const [betsMap, setBetsMap] = useState(isOperatorSession ? {} : savedInitial?.betsMap || {});
@@ -194,6 +194,8 @@ export default function App() {
   pendingResultRef.current = pendingResult;
   const revealedPocketRef = useRef(revealedPocket);
   revealedPocketRef.current = revealedPocket;
+  const gameStateRef = useRef(gameState);
+  gameStateRef.current = gameState;
   const spinningRef = useRef(spinning);
   spinningRef.current = spinning;
   const spinInFlightRef = useRef(false);
@@ -237,11 +239,11 @@ export default function App() {
             body: JSON.stringify({
               token: launchSession.token,
               partnerCode: launchSession.partnerCode,
-              gid: launchSession.gid,
-              gameCode: launchSession.gameCode,
+              gid: launchSession.gid || gameStateRef.current?.defaultGid || null,
+              gameCode: launchSession.gameCode || gameStateRef.current?.gameCode || null,
               username: activeUser,
               userId: launchSession.userId,
-              currency: launchSession.currency,
+              currency: launchSession.currency || gameStateRef.current?.defaultCurrency || 'INR',
               lang: launchSession.lang,
               extsess: launchSession.extsess,
             }),
@@ -502,8 +504,8 @@ export default function App() {
           })),
           token: launchSession.token,
           partnerCode: launchSession.partnerCode,
-          gid: launchSession.gid,
-          gameCode: launchSession.gameCode,
+          gid: launchSession.gid || gameStateRef.current?.defaultGid || null,
+          gameCode: launchSession.gameCode || gameStateRef.current?.gameCode || null,
           extsess: launchSession.extsess,
           userId: launchSession.userId,
           clientSpinId: activeClientSpinId,
