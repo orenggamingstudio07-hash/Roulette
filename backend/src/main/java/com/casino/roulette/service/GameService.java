@@ -179,14 +179,26 @@ public class GameService {
     }
 
     public BigDecimal refundAbortedRound(RefundRequest request) {
-        return operationsWalletClient.refundTransfer(
+        String effectiveGid = hasText(request.gid()) ? request.gid().trim() : defaultGid;
+        BigDecimal refundedBalance = operationsWalletClient.refundTransfer(
                 request.token().trim(),
                 request.partnerCode().trim(),
                 request.userId(),
-                request.gid(),
+                effectiveGid,
                 request.bet(),
                 request.roundId().trim()
         );
+        String lookupName = hasText(request.username())
+                ? request.username().trim()
+                : (hasText(request.userId()) ? request.userId().trim() : null);
+        if (lookupName != null) {
+            String playerKey = resolvePlayerKey(lookupName, request.partnerCode());
+            playerRepository.findByUsername(playerKey).ifPresent(p -> {
+                p.setBalance(refundedBalance);
+                playerRepository.save(p);
+            });
+        }
+        return refundedBalance;
     }
 
     public PlayerDto getOrCreatePlayer(String username) {
@@ -437,7 +449,7 @@ public class GameService {
         } catch (RuntimeException persistenceEx) {
             if (operatorMode) {
                 try {
-                    operationsWalletClient.refundTransfer(
+                    BigDecimal refundedBalance = operationsWalletClient.refundTransfer(
                             request.token().trim(),
                             request.partnerCode().trim(),
                             request.userId(),
@@ -445,6 +457,8 @@ public class GameService {
                             totalStake,
                             roundId
                     );
+                    player.setBalance(refundedBalance);
+                    playerRepository.save(player);
                 } catch (RuntimeException ignored) {
                     // Preserve original engine failure if refund call also fails
                 }

@@ -245,7 +245,7 @@ public class OperationsWalletClient {
         }
 
         if (msgVal instanceof Number num) {
-            return BigDecimal.valueOf(num.doubleValue()).setScale(2, RoundingMode.HALF_UP);
+            return new BigDecimal(num.toString()).setScale(2, RoundingMode.HALF_UP);
         }
         if (msgVal != null) {
             try {

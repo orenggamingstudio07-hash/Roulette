@@ -5,6 +5,7 @@ import {
   History,
   Home,
   Plus,
+  RefreshCw,
   RotateCcw,
   Star,
   Undo2,
@@ -158,6 +159,7 @@ export default function App() {
   );
   const [player, setPlayer] = useState(null);
   const [walletReady, setWalletReady] = useState(false);
+  const [syncingWallet, setSyncingWallet] = useState(false);
   const [opsSessionRequired, setOpsSessionRequired] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [gameState, setGameState] = useState(null);
@@ -184,29 +186,6 @@ export default function App() {
     () => typeof window !== 'undefined' && window.location.hash === '#/bet-history'
   );
 
-  useEffect(() => {
-    const onHashChange = () => {
-      setShowBetHistory(window.location.hash === '#/bet-history');
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
-
-  const openBetHistory = useCallback(() => {
-    setActiveDrawer(null);
-    if (typeof window !== 'undefined' && window.location.hash !== '#/bet-history') {
-      window.location.hash = '#/bet-history';
-    }
-    setShowBetHistory(true);
-  }, []);
-
-  const closeBetHistory = useCallback(() => {
-    if (typeof window !== 'undefined' && window.location.hash === '#/bet-history') {
-      window.location.hash = '';
-    }
-    setShowBetHistory(false);
-  }, []);
-
   const betsMapRef = useRef(betsMap);
   betsMapRef.current = betsMap;
   const usernameRef = useRef(username);
@@ -215,8 +194,11 @@ export default function App() {
   pendingResultRef.current = pendingResult;
   const revealedPocketRef = useRef(revealedPocket);
   revealedPocketRef.current = revealedPocket;
+  const spinningRef = useRef(spinning);
+  spinningRef.current = spinning;
   const spinInFlightRef = useRef(false);
   const pendingSpinIdRef = useRef(null);
+  const lastWalletSyncAtRef = useRef(0);
 
   const bettingOpen = !spinning && walletReady && !sessionExpired;
   const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
@@ -240,8 +222,11 @@ export default function App() {
   }, [isOperatorSession, gameState?.opsEnabled, username, betsMap, betStack, lastSpinBets]);
 
   const loadData = useCallback(
-    async (activeUser, skipWalletBoot = false) => {
+    async (activeUser, skipWalletBoot = false, preserveError = false) => {
       try {
+        if (!skipWalletBoot) {
+          lastWalletSyncAtRef.current = Date.now();
+        }
         const statePromise = fetch(apiUrl('/api/game/state'));
         let playerPromise = null;
 
@@ -285,21 +270,25 @@ export default function App() {
               setWalletReady(true);
               setOpsSessionRequired(false);
               setSessionExpired(false);
-              setErrorMsg('');
+              if (!preserveError) setErrorMsg('');
             } else {
               setWalletReady(false);
               if (isSessionExpiredResponse(playerRes.status, pData)) {
                 setSessionExpired(true);
               }
-              setErrorMsg(pData.message || 'Unable to verify operator wallet balance.');
+              if (!preserveError) {
+                setErrorMsg(pData.message || 'Unable to verify operator wallet balance.');
+              }
             }
           }
         } else if (state?.opsEnabled) {
           setPlayer(null);
           setWalletReady(false);
           setOpsSessionRequired(true);
-          setErrorMsg('Operator session required. Please launch this game from the lobby.');
-        } else if (stateRes.ok) {
+          if (!preserveError) {
+            setErrorMsg('Operator session required. Please launch this game from the lobby.');
+          }
+        } else if (stateRes.ok && !skipWalletBoot) {
           const standaloneRes = await fetch(
             apiUrl(`/api/game/player/${encodeURIComponent(activeUser)}`)
           );
@@ -308,25 +297,58 @@ export default function App() {
             setPlayer(pData);
             setWalletReady(true);
             setOpsSessionRequired(false);
-            setErrorMsg('');
+            if (!preserveError) setErrorMsg('');
           } else {
             setWalletReady(false);
-            setErrorMsg(pData.message || 'Unable to load player wallet.');
+            if (!preserveError) {
+              setErrorMsg(pData.message || 'Unable to load player wallet.');
+            }
           }
         }
       } catch {
         if (isOperatorSession && !skipWalletBoot) {
           setWalletReady(false);
         }
-        setErrorMsg('Unable to reach game backend server.');
+        if (!preserveError) {
+          setErrorMsg('Unable to reach game backend server.');
+        }
       }
     },
     [isOperatorSession, launchSession]
   );
 
+  const syncWalletBalance = useCallback(
+    async (preserveError = false) => {
+      if (spinningRef.current || spinInFlightRef.current) return;
+      setSyncingWallet(true);
+      try {
+        await loadData(usernameRef.current, false, preserveError);
+      } finally {
+        setSyncingWallet(false);
+      }
+    },
+    [loadData]
+  );
+
   useEffect(() => {
     loadData(username, false);
   }, [username, loadData]);
+
+  // Keep wallet synced when returning to the tab or window after external deposits/refunds
+  useEffect(() => {
+    const maybeSyncOnFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (spinningRef.current || spinInFlightRef.current || sessionExpired || opsSessionRequired) return;
+      if (Date.now() - lastWalletSyncAtRef.current < 5000) return;
+      loadData(usernameRef.current, false, true);
+    };
+    window.addEventListener('focus', maybeSyncOnFocus);
+    document.addEventListener('visibilitychange', maybeSyncOnFocus);
+    return () => {
+      window.removeEventListener('focus', maybeSyncOnFocus);
+      document.removeEventListener('visibilitychange', maybeSyncOnFocus);
+    };
+  }, [loadData, opsSessionRequired, sessionExpired]);
 
   // Dismiss result banner & smoothly return wheel camera to default wide view after reveal
   useEffect(() => {
@@ -496,9 +518,12 @@ export default function App() {
           setSessionExpired(true);
           setWalletReady(false);
           pendingSpinIdRef.current = null;
-        } else if (res.status !== 502 && !data.retryable) {
-          // Business refusal (400 status: false) — do not keep retry tranid
-          pendingSpinIdRef.current = null;
+        } else {
+          if (res.status !== 502 && !data.retryable) {
+            // Business refusal (400 status: false) — do not keep retry tranid
+            pendingSpinIdRef.current = null;
+          }
+          loadData(usernameRef.current, false, true);
         }
         setErrorMsg(data.message || 'Unable to place bet. Check limits or balance.');
         return;
@@ -511,6 +536,7 @@ export default function App() {
       spinInFlightRef.current = false;
       setSpinning(false);
       setErrorMsg('Table connection timed out. Retry Spin safely.');
+      loadData(usernameRef.current, false, true);
     }
   };
 
@@ -525,11 +551,13 @@ export default function App() {
       setBetsMap({});
       setBetStack([]);
       // Authoritative balance update from backend (from 2052 credit-transfer message)
-      setPlayer((prev) =>
-        prev
-          ? { ...prev, balance: res.updatedBalance }
-          : { username: usernameRef.current, displayName: usernameRef.current, balance: res.updatedBalance }
-      );
+      if (res.updatedBalance !== undefined && res.updatedBalance !== null) {
+        setPlayer((prev) =>
+          prev
+            ? { ...prev, balance: res.updatedBalance }
+            : { username: usernameRef.current, displayName: usernameRef.current, balance: res.updatedBalance }
+        );
+      }
       dealerVoice.announceWinningNumber(
         res.winningPocket,
         res.pocketColor,
@@ -540,9 +568,54 @@ export default function App() {
         setTimeout(() => casinoAudio.playWinFanfare(), 320);
       }
       setPendingResult(null);
-      loadData(usernameRef.current, isOperatorSession);
+      loadData(usernameRef.current, isOperatorSession, true);
     }
   }, [currency, isOperatorSession, loadData]);
+
+  // Safety guard: finalize spin & balance even if requestAnimationFrame is throttled in a background tab
+  useEffect(() => {
+    if (!spinning || !pendingResult) return;
+    const timer = setTimeout(() => {
+      if (pendingResultRef.current) {
+        handleSpinComplete();
+      }
+    }, 10500);
+    return () => clearTimeout(timer);
+  }, [spinning, pendingResult, handleSpinComplete]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = window.location.hash === '#/bet-history';
+      if (next && pendingResultRef.current) {
+        handleSpinComplete();
+      }
+      setShowBetHistory(next);
+      if (!next) {
+        loadData(usernameRef.current, false, true);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [handleSpinComplete, loadData]);
+
+  const openBetHistory = useCallback(() => {
+    if (pendingResultRef.current) {
+      handleSpinComplete();
+    }
+    setActiveDrawer(null);
+    if (typeof window !== 'undefined' && window.location.hash !== '#/bet-history') {
+      window.location.hash = '#/bet-history';
+    }
+    setShowBetHistory(true);
+  }, [handleSpinComplete]);
+
+  const closeBetHistory = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.hash === '#/bet-history') {
+      window.location.hash = '';
+    }
+    setShowBetHistory(false);
+    loadData(usernameRef.current, false, true);
+  }, [loadData]);
 
   const handleTopUp = async () => {
     try {
@@ -688,9 +761,10 @@ export default function App() {
             <button
               type="button"
               onClick={openBetHistory}
-              title="Bet History"
+              disabled={spinning}
+              title={spinning ? 'Wait for spin to finish' : 'Bet History'}
               aria-label="Bet History"
-              className="h-7 sm:h-8 rounded-full border border-[#cfa854]/55 bg-black/60 backdrop-blur-md hover:bg-[#cfa854]/25 text-[#fde68a] px-2.5 flex items-center gap-1.5 text-[11px] font-semibold transition cursor-pointer shadow-lg"
+              className="h-7 sm:h-8 rounded-full border border-[#cfa854]/55 bg-black/60 backdrop-blur-md hover:bg-[#cfa854]/25 disabled:opacity-45 text-[#fde68a] px-2.5 flex items-center gap-1.5 text-[11px] font-semibold transition cursor-pointer shadow-lg"
             >
               <History className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Bet History</span>
@@ -1194,15 +1268,27 @@ export default function App() {
                   {currency} {formatMoney(player?.balance)}
                 </div>
               </div>
-              {!isOperatorSession && !gameState?.opsEnabled && (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleTopUp}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                  onClick={() => syncWalletBalance(false)}
+                  disabled={syncingWallet || spinning}
+                  title="Sync authoritative balance"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#cfa854]/45 bg-[#cfa854]/15 hover:bg-[#cfa854]/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-semibold text-[#fde68a] cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" /> +1,000 {currency}
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingWallet ? 'animate-spin' : ''}`} />
+                  <span>Sync</span>
                 </button>
-              )}
+                {!isOperatorSession && !gameState?.opsEnabled && (
+                  <button
+                    type="button"
+                    onClick={handleTopUp}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> +1,000 {currency}
+                  </button>
+                )}
+              </div>
             </div>
             <div className="text-[11px] text-slate-300 space-y-0.5 border-t border-white/10 pt-2">
               <div>Straight Up: 35:1 • Split: 17:1 • Street: 11:1</div>

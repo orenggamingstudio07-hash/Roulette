@@ -5,6 +5,7 @@ import com.casino.roulette.dto.GameDtos.BetRequest;
 import com.casino.roulette.dto.GameDtos.RefundRequest;
 import com.casino.roulette.dto.GameDtos.SessionBootRequest;
 import com.casino.roulette.dto.GameDtos.SpinRequest;
+import com.casino.roulette.repository.PlayerRepository;
 import com.casino.roulette.service.GameService;
 import com.casino.roulette.service.OperationsWalletClient;
 import com.casino.roulette.service.OperationsWalletClient.WalletBusinessRefusalException;
@@ -73,6 +74,7 @@ class OperationsWalletIntegrationTest {
                         status = 401;
                         json = "{\"status\":false,\"code\":\"ERR-0011\",\"message\":\"Session expired\"}";
                     }
+                    case "WIN_OK" -> json = "{\"status\":true,\"message\":1840.75}";
                     case "REFUND_OK" -> json = "{\"status\":true,\"message\":1500.75}";
                     default -> json = "{\"status\":true,\"message\":1490.75}";
                 }
@@ -107,6 +109,9 @@ class OperationsWalletIntegrationTest {
 
     @Autowired
     private OperationsWalletClient walletClient;
+
+    @Autowired
+    private PlayerRepository playerRepository;
 
     @Test
     void bootSpinRetryRefundAndErrorPlaybook() {
@@ -231,7 +236,28 @@ class OperationsWalletIntegrationTest {
                 "client-spin-expired"
         )));
 
-        // 6. Refund transfer (game_type: "refund", ttype: 2, tranid: 1001-rnd8841-refund)
+        // 6. Payout spin syncs authoritative winning balance to response & player DB mirror
+        transferMode.set("WIN_OK");
+        var winRes = gameService.spin(new SpinRequest(
+                "Alice",
+                "seed-win",
+                List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00"))),
+                null,
+                "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
+                "ALPHA-TEST",
+                "1001",
+                "roulette_vip",
+                "ext-1",
+                "u123",
+                "client-spin-win"
+        ));
+        assertEquals(new BigDecimal("1840.75"), winRes.updatedBalance());
+        assertEquals(
+                new BigDecimal("1840.75"),
+                playerRepository.findByUsername("alpha-test__alice").orElseThrow().getBalance()
+        );
+
+        // 7. Refund transfer (game_type: "refund", ttype: 2, tranid: 1001-rnd8841-refund) syncs DB mirror too
         transferMode.set("REFUND_OK");
         BigDecimal refundedBal = gameService.refundAbortedRound(new RefundRequest(
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -239,7 +265,8 @@ class OperationsWalletIntegrationTest {
                 "u123",
                 "1001",
                 new BigDecimal("10.00"),
-                "rnd8841"
+                "rnd8841",
+                "Alice"
         ));
         String lastRefund = transferRequests.get(transferRequests.size() - 1);
         assertTrue(lastRefund.contains("\"game_type\":\"refund\""));
@@ -247,5 +274,9 @@ class OperationsWalletIntegrationTest {
         assertTrue(lastRefund.contains("\"tranid\":\"1001-rnd8841-refund\""));
         assertTrue(lastRefund.contains("\"win\":0.00"));
         assertEquals(new BigDecimal("1500.75"), refundedBal);
+        assertEquals(
+                new BigDecimal("1500.75"),
+                playerRepository.findByUsername("alpha-test__alice").orElseThrow().getBalance()
+        );
     }
 }

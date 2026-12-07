@@ -100,8 +100,20 @@ public final class GameDtos {
             String userId,
             String gid,
             @NotNull @DecimalMin(value = "0.01") BigDecimal bet,
-            @NotBlank String roundId
-    ) {}
+            @NotBlank String roundId,
+            String username
+    ) {
+        public RefundRequest(
+                String token,
+                String partnerCode,
+                String userId,
+                String gid,
+                BigDecimal bet,
+                String roundId
+        ) {
+            this(token, partnerCode, userId, gid, bet, roundId, null);
+        }
+    }
 
     public record BetSettlement(
             BetType betType,

@@ -5,6 +5,7 @@ import com.casino.roulette.service.GameService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -30,7 +31,8 @@ public class GameController {
 
     @PostMapping("/session/refund")
     public Map<String, Object> refundSessionRound(@Valid @RequestBody RefundRequest request) {
-        return Map.of("status", true, "balance", gameService.refundAbortedRound(request));
+        BigDecimal balance = gameService.refundAbortedRound(request);
+        return Map.of("status", true, "balance", balance, "updatedBalance", balance);
     }
 
     @GetMapping("/player/{username}")
