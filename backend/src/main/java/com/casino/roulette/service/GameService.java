@@ -30,6 +30,7 @@ public class GameService {
     private final SpinRoundRepository spinRoundRepository;
     private final ProvablyFairRng rng;
     private final OperationsWalletClient operationsWalletClient;
+    private final boolean splitBetWinSettlement;
     private final String providerCode;
     private final String providerGameCode;
     private final String defaultGid;
@@ -49,6 +50,7 @@ public class GameService {
             SpinRoundRepository spinRoundRepository,
             ProvablyFairRng rng,
             OperationsWalletClient operationsWalletClient,
+            @Value("${operations.wallet.settlement-mode:bet_win}") String settlementMode,
             @Value("${provider.code:AMERICAN_ROULETTE_VIP}") String providerCode,
             @Value("${provider.game-code:american_roulette}") String providerGameCode,
             @Value("${provider.default-gid:1001}") String defaultGid,
@@ -59,6 +61,7 @@ public class GameService {
         this.spinRoundRepository = spinRoundRepository;
         this.rng = rng;
         this.operationsWalletClient = operationsWalletClient;
+        this.splitBetWinSettlement = !"spin".equalsIgnoreCase(settlementMode == null ? "" : settlementMode.trim());
         this.providerCode = hasText(providerCode) ? providerCode.trim() : "AMERICAN_ROULETTE_VIP";
         this.providerGameCode = hasText(providerGameCode) ? providerGameCode.trim() : "american_roulette";
         this.defaultGid = hasText(defaultGid) ? defaultGid.trim() : "1001";
@@ -348,7 +351,7 @@ public class GameService {
 
         if (idempotencyKey != null && existingIntent == null) {
             existingIntent = new PendingSpinIntent(
-                    nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, null
+                    nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, false, null, null
             );
             pendingOperatorSpins.put(idempotencyKey, existingIntent);
         }
@@ -390,28 +393,19 @@ public class GameService {
         round.setNetHouseProfit(netHouseProfit);
 
         // Settle via Operations credit-transfer (2052) before persisting or revealing outcome
-        BigDecimal updatedBalance;
-        if (operatorMode) {
-            try {
-                updatedBalance = operationsWalletClient.creditTransfer(
-                        request.token().trim(),
-                        request.partnerCode().trim(),
-                        request.userId(),
+        BigDecimal updatedBalance = operatorMode
+                ? settleOperatorWallet(
+                        request,
+                        player,
                         effectiveGid,
+                        roundId,
+                        tranId,
                         totalStake,
                         totalPayout,
-                        "spin",
-                        tranId,
-                        1,
-                        roundId
-                );
-            } catch (OperationsWalletClient.WalletBusinessRefusalException | OperationsWalletClient.WalletSessionExpiredException ex) {
-                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
-                throw ex;
-            }
-        } else {
-            updatedBalance = player.getBalance().subtract(totalStake).add(totalPayout).setScale(2, RoundingMode.HALF_UP);
-        }
+                        idempotencyKey,
+                        existingIntent
+                )
+                : player.getBalance().subtract(totalStake).add(totalPayout).setScale(2, RoundingMode.HALF_UP);
 
         try {
             round = spinRoundRepository.save(round);
@@ -455,29 +449,142 @@ public class GameService {
             );
             if (idempotencyKey != null) {
                 pendingOperatorSpins.put(idempotencyKey, new PendingSpinIntent(
-                        nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, spinResponse
+                        nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, true, updatedBalance, spinResponse
                 ));
             }
             return spinResponse;
         } catch (RuntimeException persistenceEx) {
             if (operatorMode) {
-                try {
-                    BigDecimal refundedBalance = operationsWalletClient.refundTransfer(
-                            request.token().trim(),
-                            request.partnerCode().trim(),
-                            request.userId(),
-                            effectiveGid,
-                            totalStake,
-                            roundId
-                    );
-                    player.setBalance(refundedBalance);
-                    playerRepository.save(player);
-                } catch (RuntimeException ignored) {
-                    // Preserve original engine failure if refund call also fails
-                }
+                tryRefundBet(request, effectiveGid, totalStake, roundId, player);
                 if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
             }
             throw persistenceEx;
+        }
+    }
+
+    private BigDecimal settleOperatorWallet(
+            SpinRequest request,
+            Player player,
+            String effectiveGid,
+            String roundId,
+            String tranId,
+            BigDecimal totalStake,
+            BigDecimal totalPayout,
+            String idempotencyKey,
+            PendingSpinIntent existingIntent
+    ) {
+        String token = request.token().trim();
+        String partnerCode = request.partnerCode().trim();
+
+        if (!splitBetWinSettlement) {
+            try {
+                return operationsWalletClient.creditTransfer(
+                        token,
+                        partnerCode,
+                        request.userId(),
+                        effectiveGid,
+                        totalStake,
+                        totalPayout,
+                        "spin",
+                        tranId,
+                        1,
+                        roundId
+                );
+            } catch (OperationsWalletClient.WalletBusinessRefusalException | OperationsWalletClient.WalletSessionExpiredException ex) {
+                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+                throw ex;
+            }
+        }
+
+        // Split bet/win settlement: separate single-document 'bet' (bet > 0, win = 0) and 'win' (bet = 0, win > 0)
+        BigDecimal balanceAfterBet;
+        if (existingIntent != null && existingIntent.betSettled() && existingIntent.betSettledBalance() != null) {
+            balanceAfterBet = existingIntent.betSettledBalance();
+        } else {
+            String betTranId = effectiveGid + "-" + roundId + "-bet";
+            try {
+                balanceAfterBet = operationsWalletClient.creditTransfer(
+                        token,
+                        partnerCode,
+                        request.userId(),
+                        effectiveGid,
+                        totalStake,
+                        BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                        "bet",
+                        betTranId,
+                        1,
+                        roundId
+                );
+            } catch (OperationsWalletClient.WalletBusinessRefusalException | OperationsWalletClient.WalletSessionExpiredException ex) {
+                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+                throw ex;
+            }
+
+            if (idempotencyKey != null && existingIntent != null) {
+                pendingOperatorSpins.put(idempotencyKey, new PendingSpinIntent(
+                        existingIntent.roundNumber(),
+                        existingIntent.roundId(),
+                        existingIntent.tranId(),
+                        existingIntent.sessionId(),
+                        existingIntent.serverSeed(),
+                        existingIntent.serverSeedHash(),
+                        existingIntent.nonce(),
+                        existingIntent.wheelIndex(),
+                        true,
+                        balanceAfterBet,
+                        null
+                ));
+            }
+        }
+
+        if (totalPayout.compareTo(BigDecimal.ZERO) <= 0) {
+            return balanceAfterBet;
+        }
+
+        String winTranId = effectiveGid + "-" + roundId + "-win";
+        try {
+            return operationsWalletClient.creditTransfer(
+                    token,
+                    partnerCode,
+                    request.userId(),
+                    effectiveGid,
+                    BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                    totalPayout,
+                    "win",
+                    winTranId,
+                    1,
+                    roundId
+            );
+        } catch (OperationsWalletClient.WalletTransientException transientEx) {
+            // Keep intent with betSettled=true so client retry only retries the win credit
+            throw transientEx;
+        } catch (RuntimeException winEx) {
+            tryRefundBet(request, effectiveGid, totalStake, roundId, player);
+            if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+            throw winEx;
+        }
+    }
+
+    private void tryRefundBet(
+            SpinRequest request,
+            String effectiveGid,
+            BigDecimal totalStake,
+            String roundId,
+            Player player
+    ) {
+        try {
+            BigDecimal refundedBalance = operationsWalletClient.refundTransfer(
+                    request.token().trim(),
+                    request.partnerCode().trim(),
+                    request.userId(),
+                    effectiveGid,
+                    totalStake,
+                    roundId
+            );
+            player.setBalance(refundedBalance);
+            playerRepository.save(player);
+        } catch (RuntimeException ignored) {
+            // Preserve original failure if refund call also fails
         }
     }
 
@@ -656,6 +763,8 @@ public class GameService {
             String serverSeedHash,
             long nonce,
             int wheelIndex,
+            boolean betSettled,
+            BigDecimal betSettledBalance,
             SpinResponse completedResponse
     ) {}
 }
