@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -43,6 +44,7 @@ public class GameService {
     private final String providerGameCode;
     private final String defaultGid;
     private final String defaultCurrency;
+    private final SecureRandom secureRandom = new SecureRandom();
 
     public GameService(
             PlayerRepository playerRepository,
@@ -369,6 +371,24 @@ public class GameService {
         String winningPocket = AmericanWheel.getPocketAt(wheelIndex);
         PocketColor pocketColor = AmericanWheel.getColor(winningPocket);
 
+        HouseProfitMode activeProfitMode = config.getHouseProfitMode() != null
+                ? config.getHouseProfitMode()
+                : HouseProfitMode.STANDARD_FAIR;
+        boolean profitAdjusted = false;
+        if (existingRecord == null
+                && config.isHouseProfitControlEnabled()
+                && activeProfitMode != HouseProfitMode.STANDARD_FAIR
+                && !validatedBets.isEmpty()) {
+            BigDecimal naturalPayout = computeBetsPayout(validatedBets, winningPocket);
+            int adjustedIndex = applyHouseProfitControlIfNeeded(wheelIndex, validatedBets, totalStake, naturalPayout, config);
+            if (adjustedIndex != wheelIndex) {
+                wheelIndex = adjustedIndex;
+                winningPocket = AmericanWheel.getPocketAt(wheelIndex);
+                pocketColor = AmericanWheel.getColor(winningPocket);
+                profitAdjusted = true;
+            }
+        }
+
         // Settle bets
         BigDecimal totalPayout = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         List<BetSettlement> settlements = new ArrayList<>(validatedBets.size());
@@ -415,6 +435,8 @@ public class GameService {
         round.setPlayerId(player.getId());
         round.setPlayerUsername(player.getUsername());
         round.setSessionId(sessionId);
+        round.setHouseProfitMode(activeProfitMode.name());
+        round.setProfitAdjusted(profitAdjusted);
 
         for (ValidatedBet vb : validatedBets) {
             boolean won = vb.numbers().contains(winningPocket);
@@ -456,6 +478,9 @@ public class GameService {
 
         final BigDecimal finalTotalStake = totalStake;
         final BigDecimal finalTotalPayout = totalPayout;
+        final int finalWheelIndex = wheelIndex;
+        final String finalWinningPocket = winningPocket;
+        final PocketColor finalPocketColor = pocketColor;
         final String finalTranId = (finalTotalPayout.compareTo(BigDecimal.ZERO) > 0 && settlementMode != SettlementMode.COMBINED_SPIN)
                 ? winTranId
                 : betTranId;
@@ -498,9 +523,9 @@ public class GameService {
 
                 return new SpinResponse(
                         nextRoundNum,
-                        winningPocket,
-                        wheelIndex,
-                        pocketColor,
+                        finalWinningPocket,
+                        finalWheelIndex,
+                        finalPocketColor,
                         finalTotalStake,
                         finalTotalPayout,
                         finalTotalPayout.subtract(finalTotalStake).setScale(2, RoundingMode.HALF_UP),
@@ -881,6 +906,102 @@ public class GameService {
                 default -> SPLIT_SPIN;
             };
         }
+    }
+
+    private BigDecimal computeBetsPayout(List<ValidatedBet> validatedBets, String pocket) {
+        BigDecimal total = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        for (ValidatedBet vb : validatedBets) {
+            if (vb.numbers().contains(pocket)) {
+                BigDecimal payout = vb.stake()
+                        .multiply(BigDecimal.valueOf(vb.betType().getPayoutMultiplier() + 1L))
+                        .setScale(2, RoundingMode.HALF_UP);
+                total = total.add(payout);
+            }
+        }
+        return total;
+    }
+
+    private int applyHouseProfitControlIfNeeded(
+            int naturalWheelIndex,
+            List<ValidatedBet> validatedBets,
+            BigDecimal totalStake,
+            BigDecimal naturalPayout,
+            TableConfig config
+    ) {
+        BigDecimal maxSpinPayoutLimit = config.getMaxSpinPayoutLimit() != null
+                ? config.getMaxSpinPayoutLimit()
+                : BigDecimal.ZERO;
+        boolean exceedsPayoutLimit = maxSpinPayoutLimit.compareTo(BigDecimal.ZERO) > 0
+                && naturalPayout.compareTo(maxSpinPayoutLimit) > 0;
+
+        BigDecimal targetMarginPercent = config.getTargetHouseProfitPercent() != null
+                ? config.getTargetHouseProfitPercent()
+                : (config.getHouseProfitMode() != null
+                    ? config.getHouseProfitMode().getDefaultTargetProfitPercent()
+                    : BigDecimal.ZERO);
+
+        BigDecimal histStaked = spinRoundRepository.sumTotalBetAmount();
+        BigDecimal histProfit = spinRoundRepository.sumNetHouseProfit();
+        BigDecimal projectedStaked = histStaked.add(totalStake);
+        BigDecimal projectedProfit = histProfit.add(totalStake.subtract(naturalPayout));
+
+        boolean belowTargetMargin = false;
+        if (targetMarginPercent.compareTo(BigDecimal.ZERO) > 0
+                && projectedStaked.compareTo(BigDecimal.ZERO) > 0
+                && naturalPayout.compareTo(totalStake) > 0) {
+            BigDecimal projectedMargin = projectedProfit
+                    .multiply(BigDecimal.valueOf(100))
+                    .divide(projectedStaked, 4, RoundingMode.HALF_UP);
+            belowTargetMargin = projectedMargin.compareTo(targetMarginPercent) < 0;
+        }
+
+        if (!exceedsPayoutLimit && !belowTargetMargin) {
+            return naturalWheelIndex;
+        }
+
+        BigDecimal maxAllowedByMargin = null;
+        if (belowTargetMargin && projectedStaked.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal requiredCumulativeProfit = projectedStaked
+                    .multiply(targetMarginPercent)
+                    .divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
+            maxAllowedByMargin = histProfit.add(totalStake).subtract(requiredCumulativeProfit)
+                    .max(BigDecimal.ZERO);
+        }
+
+        BigDecimal cap = null;
+        if (exceedsPayoutLimit) {
+            cap = maxSpinPayoutLimit;
+        }
+        if (maxAllowedByMargin != null) {
+            cap = (cap == null) ? maxAllowedByMargin : cap.min(maxAllowedByMargin);
+        }
+
+        List<Integer> compliantIndices = new ArrayList<>();
+        BigDecimal minPayoutFound = null;
+        List<Integer> minPayoutIndices = new ArrayList<>();
+
+        for (int idx = 0; idx < AmericanWheel.WHEEL_ORDER.size(); idx++) {
+            String pocket = AmericanWheel.WHEEL_ORDER.get(idx);
+            BigDecimal payout = computeBetsPayout(validatedBets, pocket);
+
+            if (minPayoutFound == null || payout.compareTo(minPayoutFound) < 0) {
+                minPayoutFound = payout;
+                minPayoutIndices.clear();
+                minPayoutIndices.add(idx);
+            } else if (payout.compareTo(minPayoutFound) == 0) {
+                minPayoutIndices.add(idx);
+            }
+
+            if (cap == null || payout.compareTo(cap) <= 0) {
+                compliantIndices.add(idx);
+            }
+        }
+
+        List<Integer> pool = !compliantIndices.isEmpty() ? compliantIndices : minPayoutIndices;
+        if (pool.isEmpty()) {
+            return naturalWheelIndex;
+        }
+        return pool.get(secureRandom.nextInt(pool.size()));
     }
 
     private record ValidatedBet(BetType betType, List<String> numbers, BigDecimal stake) {}

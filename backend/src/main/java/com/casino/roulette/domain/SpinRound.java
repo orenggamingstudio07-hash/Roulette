@@ -44,6 +44,10 @@ public class SpinRound {
 
     private String sessionId;
 
+    private String houseProfitMode = HouseProfitMode.STANDARD_FAIR.name();
+
+    private boolean profitAdjusted;
+
     private List<BetRecord> bets = new ArrayList<>();
 
     private Instant createdAt = Instant.now();
@@ -78,6 +82,10 @@ public class SpinRound {
     public void setPlayerUsername(String playerUsername) { this.playerUsername = playerUsername; }
     public String getSessionId() { return sessionId; }
     public void setSessionId(String sessionId) { this.sessionId = sessionId; }
+    public String getHouseProfitMode() { return houseProfitMode; }
+    public void setHouseProfitMode(String houseProfitMode) { this.houseProfitMode = houseProfitMode; }
+    public boolean isProfitAdjusted() { return profitAdjusted; }
+    public void setProfitAdjusted(boolean profitAdjusted) { this.profitAdjusted = profitAdjusted; }
     public List<BetRecord> getBets() { return bets; }
     public void setBets(List<BetRecord> bets) { this.bets = bets; }
     public void addBet(BetRecord bet) {

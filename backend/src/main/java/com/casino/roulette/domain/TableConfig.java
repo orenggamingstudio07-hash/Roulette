@@ -42,6 +42,14 @@ public class TableConfig {
 
     private String lastSpinRoundId;
 
+    private boolean houseProfitControlEnabled = false;
+
+    private HouseProfitMode houseProfitMode = HouseProfitMode.STANDARD_FAIR;
+
+    private BigDecimal targetHouseProfitPercent = new BigDecimal("5.26");
+
+    private BigDecimal maxSpinPayoutLimit = BigDecimal.ZERO;
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getTableName() { return tableName; }
@@ -72,4 +80,12 @@ public class TableConfig {
     public void setActiveRoundNumber(long activeRoundNumber) { this.activeRoundNumber = activeRoundNumber; }
     public String getLastSpinRoundId() { return lastSpinRoundId; }
     public void setLastSpinRoundId(String lastSpinRoundId) { this.lastSpinRoundId = lastSpinRoundId; }
+    public boolean isHouseProfitControlEnabled() { return houseProfitControlEnabled; }
+    public void setHouseProfitControlEnabled(boolean houseProfitControlEnabled) { this.houseProfitControlEnabled = houseProfitControlEnabled; }
+    public HouseProfitMode getHouseProfitMode() { return houseProfitMode; }
+    public void setHouseProfitMode(HouseProfitMode houseProfitMode) { this.houseProfitMode = houseProfitMode; }
+    public BigDecimal getTargetHouseProfitPercent() { return targetHouseProfitPercent; }
+    public void setTargetHouseProfitPercent(BigDecimal targetHouseProfitPercent) { this.targetHouseProfitPercent = targetHouseProfitPercent; }
+    public BigDecimal getMaxSpinPayoutLimit() { return maxSpinPayoutLimit; }
+    public void setMaxSpinPayoutLimit(BigDecimal maxSpinPayoutLimit) { this.maxSpinPayoutLimit = maxSpinPayoutLimit; }
 }

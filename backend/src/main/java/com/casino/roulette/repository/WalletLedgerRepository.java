@@ -9,4 +9,10 @@ import java.util.List;
 public interface WalletLedgerRepository extends MongoRepository<WalletLedger, String> {
 
     List<WalletLedger> findByPlayerUsernameOrderByCreatedAtDesc(String playerUsername, Pageable pageable);
+
+    List<WalletLedger> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+    List<WalletLedger> findByEntryTypeOrderByCreatedAtDesc(String entryType, Pageable pageable);
+
+    List<WalletLedger> findByPlayerUsernameAndEntryTypeOrderByCreatedAtDesc(String playerUsername, String entryType, Pageable pageable);
 }

@@ -48,4 +48,23 @@ public class AdminController {
     public TableConfigDto updateConfig(@Valid @RequestBody TableConfigUpdateRequest request) {
         return adminService.updateTableConfig(request);
     }
+
+    @GetMapping("/house-profit")
+    public HouseProfitConfigDto getHouseProfitConfig() {
+        return adminService.getHouseProfitConfig();
+    }
+
+    @PutMapping("/house-profit")
+    public HouseProfitConfigDto updateHouseProfitConfig(@Valid @RequestBody HouseProfitUpdateRequest request) {
+        return adminService.updateHouseProfitConfig(request);
+    }
+
+    @GetMapping("/ledgers")
+    public List<WalletLedgerDto> getLedgers(
+            @RequestParam(required = false) String username,
+            @RequestParam(required = false) String entryType,
+            @RequestParam(defaultValue = "100") int limit
+    ) {
+        return adminService.getLedgers(username, entryType, limit);
+    }
 }

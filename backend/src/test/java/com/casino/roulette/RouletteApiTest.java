@@ -1,6 +1,8 @@
 package com.casino.roulette;
 
 import com.casino.roulette.domain.BetType;
+import com.casino.roulette.domain.HouseProfitMode;
+import com.casino.roulette.dto.AdminDtos.HouseProfitUpdateRequest;
 import com.casino.roulette.dto.GameDtos.BetRequest;
 import com.casino.roulette.dto.GameDtos.SpinRequest;
 import com.casino.roulette.dto.GameDtos.SpinResponse;
@@ -91,6 +93,55 @@ class RouletteApiTest {
             assertNotNull(item.betId());
             assertFalse(item.betId().isBlank());
             assertEquals(res.roundNumber(), item.roundNumber());
+        }
+    }
+
+    @Test
+    void houseProfitControlAndAnalyticsFlow() {
+        try {
+            var updatedHp = adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
+                    true,
+                    HouseProfitMode.PROFIT_GUARD,
+                    new BigDecimal("15.00"),
+                    new BigDecimal("5.00")
+            ));
+            assertTrue(updatedHp.houseProfitControlEnabled());
+            assertEquals(HouseProfitMode.PROFIT_GUARD, updatedHp.houseProfitMode());
+            assertEquals(new BigDecimal("5.00"), updatedHp.maxSpinPayoutLimit());
+
+            var spinRes = gameService.spin(new SpinRequest(
+                    "vip_player",
+                    "hp-test-seed",
+                    List.of(new BetRequest(BetType.RED, List.of("1", "3", "5", "7", "9", "12", "14", "16", "18", "19", "21", "23", "25", "27", "30", "32", "34", "36"), new BigDecimal("10.00"))),
+                    null, null, null, null, null, null, null, null,
+                    "hp-session-1"
+            ), "hp-idem-" + java.util.UUID.randomUUID());
+
+            assertTrue(spinRes.totalPayout().compareTo(new BigDecimal("5.00")) <= 0);
+
+            var rounds = adminService.getRounds(10);
+            var matched = rounds.stream()
+                    .filter(r -> r.roundNumber() == spinRes.roundNumber())
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals("PROFIT_GUARD", matched.houseProfitMode());
+
+            var dash = adminService.getDashboardStats();
+            assertNotNull(dash.houseProfitConfig());
+            assertTrue(dash.houseProfitConfig().houseProfitControlEnabled());
+            assertFalse(dash.betTypeBreakdown().isEmpty());
+            assertFalse(dash.profitTrend().isEmpty());
+            assertFalse(dash.topPlayers().isEmpty());
+
+            var ledgers = adminService.getLedgers("vip_player", null, 20);
+            assertFalse(ledgers.isEmpty());
+        } finally {
+            adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
+                    false,
+                    HouseProfitMode.STANDARD_FAIR,
+                    HouseProfitMode.STANDARD_FAIR.getDefaultTargetProfitPercent(),
+                    BigDecimal.ZERO
+            ));
         }
     }
 }
