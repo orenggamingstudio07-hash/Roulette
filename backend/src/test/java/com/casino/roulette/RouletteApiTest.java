@@ -135,6 +135,15 @@ class RouletteApiTest {
 
             var ledgers = adminService.getLedgers("vip_player", null, 20);
             assertFalse(ledgers.isEmpty());
+
+            var roundsPage = adminService.getRoundsPage(0, 5, "vip_player", false);
+            assertFalse(roundsPage.items().isEmpty());
+            assertTrue(roundsPage.items().size() <= 5);
+            assertTrue(roundsPage.totalElements() >= roundsPage.items().size());
+
+            var ledgersPage = adminService.getLedgersPage(0, 5, "vip_player", null);
+            assertFalse(ledgersPage.items().isEmpty());
+            assertTrue(ledgersPage.items().size() <= 5);
         } finally {
             adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
                     false,

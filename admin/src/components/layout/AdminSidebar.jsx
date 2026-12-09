@@ -64,22 +64,22 @@ export function AdminSidebar({
     const isCollapsed = !isMobile && collapsed;
 
     return (
-      <div className="flex h-full flex-col justify-between bg-[#0b1120] text-slate-100">
+      <div className="flex h-full flex-col justify-between bg-white text-slate-800">
         <div>
           {/* Brand */}
-          <div className={`flex items-center border-b border-white/10 px-4 py-4 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
+          <div className={`flex items-center border-b border-slate-200 px-4 py-4 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
             <button
               type="button"
               onClick={() => handleSelect('overview')}
               className="flex items-center gap-3 text-left"
             >
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-amber-700 text-slate-950 shadow-lg">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-sm">
                 <Shield className="h-5 w-5" />
               </div>
               {!isCollapsed ? (
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-bold tracking-wide text-white">Monte Carlo</p>
-                  <p className="truncate text-[11px] font-medium text-amber-400">Roulette Admin</p>
+                  <p className="truncate text-sm font-bold tracking-tight text-slate-900">Monte Carlo</p>
+                  <p className="truncate text-[11px] font-semibold text-amber-600">Roulette Admin</p>
                 </div>
               ) : null}
             </button>
@@ -88,7 +88,7 @@ export function AdminSidebar({
               <button
                 type="button"
                 onClick={onCloseMobile}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Close sidebar"
               >
                 <X className="h-5 w-5" />
@@ -97,7 +97,7 @@ export function AdminSidebar({
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                className="hidden rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white lg:inline-flex"
+                className="hidden rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 lg:inline-flex"
                 title="Collapse sidebar"
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -106,11 +106,11 @@ export function AdminSidebar({
           </div>
 
           {isCollapsed ? (
-            <div className="flex justify-center border-b border-white/10 py-2">
+            <div className="flex justify-center border-b border-slate-200 py-2">
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
                 title="Expand sidebar"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -123,7 +123,7 @@ export function AdminSidebar({
             {ADMIN_NAV_GROUPS.map((section) => (
               <div key={section.group}>
                 {!isCollapsed ? (
-                  <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                  <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
                     {section.group}
                   </p>
                 ) : null}
@@ -140,11 +140,11 @@ export function AdminSidebar({
                           isCollapsed ? 'justify-center' : 'justify-start'
                         } ${
                           active
-                            ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-950/30'
-                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                            ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-200 shadow-xs'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                         }`}
                       >
-                        <Icon className="h-4 w-4 shrink-0" />
+                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-amber-600' : 'text-slate-400'}`} />
                         {!isCollapsed ? <span className="truncate">{label}</span> : null}
                       </button>
                     );
@@ -157,26 +157,26 @@ export function AdminSidebar({
 
         {/* Bottom Live House Status */}
         {!isCollapsed ? (
-          <div className="border-t border-white/10 p-4">
+          <div className="border-t border-slate-200 p-4">
             <button
               type="button"
               onClick={() => handleSelect('house-profit')}
-              className="w-full rounded-xl border border-white/10 bg-slate-900/80 p-3.5 text-left transition hover:border-amber-500/40"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left transition hover:border-amber-300 hover:bg-amber-50/40"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">House Strategy</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">House Strategy</span>
                 <span
-                  className={`h-2 w-2 rounded-full ${
-                    hpEnabled ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]' : 'bg-emerald-400'
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    hpEnabled ? 'bg-amber-500 ring-4 ring-amber-500/20' : 'bg-emerald-500 ring-4 ring-emerald-500/20'
                   }`}
                 />
               </div>
-              <p className="mt-1.5 truncate text-xs font-bold text-white">
+              <p className="mt-1.5 truncate text-xs font-bold text-slate-900">
                 {hpEnabled ? hpMode : 'STANDARD_FAIR'}
               </p>
-              <div className="mt-2 flex items-center justify-between text-[11px] font-mono-num">
-                <span className="text-slate-400">Target {formatPercent(targetPct)}</span>
-                <span className={Number(dashboard?.netGgr ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+              <div className="mt-2 flex items-center justify-between font-mono-num text-[11px]">
+                <span className="text-slate-500">Target {formatPercent(targetPct)}</span>
+                <span className={Number(dashboard?.netGgr ?? 0) >= 0 ? 'font-semibold text-emerald-600' : 'font-semibold text-rose-600'}>
                   {formatSignedMoney(dashboard?.netGgr)}
                 </span>
               </div>
@@ -191,7 +191,7 @@ export function AdminSidebar({
     <>
       {/* Desktop Sticky Sidebar */}
       <aside
-        className={`hidden shrink-0 border-r border-white/10 bg-[#0b1120] transition-all duration-200 lg:block ${
+        className={`hidden shrink-0 border-r border-slate-200 bg-white transition-all duration-200 lg:block ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >
@@ -201,8 +201,8 @@ export function AdminSidebar({
       {/* Mobile Slide-Over Drawer */}
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={onCloseMobile} />
-          <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-white/10 bg-[#0b1120] shadow-2xl">
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs" onClick={onCloseMobile} />
+          <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-slate-200 bg-white shadow-2xl">
             <div className="h-full overflow-y-auto">{sidebarContent(true)}</div>
           </aside>
         </div>

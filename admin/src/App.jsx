@@ -23,9 +23,11 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dashboard, setDashboard] = useState(null);
-  const [rounds, setRounds] = useState([]);
+  const [roundsPage, setRoundsPage] = useState({ items: [], page: 0, size: 20, totalElements: 0, totalPages: 1 });
+  const [roundsQuery, setRoundsQuery] = useState({ page: 0, size: 20, search: '', onlyGuarded: false });
   const [players, setPlayers] = useState([]);
-  const [ledgers, setLedgers] = useState([]);
+  const [ledgersPage, setLedgersPage] = useState({ items: [], page: 0, size: 25, totalElements: 0, totalPages: 1 });
+  const [ledgersQuery, setLedgersQuery] = useState({ page: 0, size: 25, username: '', entryType: 'ALL' });
   const [houseProfitConfig, setHouseProfitConfig] = useState(null);
   const [configForm, setConfigForm] = useState({
     tableName: '',
@@ -36,6 +38,7 @@ export default function App() {
     provablyFairEnabled: true,
   });
   const [loading, setLoading] = useState(true);
+  const [roundsLoading, setRoundsLoading] = useState(false);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
@@ -51,44 +54,68 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const fetchLedgers = useCallback(async ({ username = '', entryType = 'ALL' } = {}) => {
-    setLedgerLoading(true);
-    try {
-      const params = new URLSearchParams({ limit: '150' });
-      if (username.trim()) params.set('username', username.trim());
-      if (entryType && entryType !== 'ALL') params.set('entryType', entryType);
-      const res = await fetch(apiUrl(`/api/admin/ledgers?${params.toString()}`));
-      if (!res.ok) throw new Error('Failed to load wallet ledgers');
-      setLedgers(await res.json());
-    } catch (err) {
-      setStatusMsg({ type: 'error', text: err.message });
-    } finally {
-      setLedgerLoading(false);
-    }
-  }, []);
+  const fetchRoundsPage = useCallback(
+    async ({ page = 0, size = 20, search = '', onlyGuarded = false } = {}) => {
+      setRoundsQuery({ page, size, search, onlyGuarded });
+      setRoundsLoading(true);
+      try {
+        const params = new URLSearchParams({
+          page: String(page),
+          size: String(size),
+          onlyGuarded: String(Boolean(onlyGuarded)),
+        });
+        if (search.trim()) params.set('search', search.trim());
+        const res = await fetch(apiUrl(`/api/admin/rounds/page?${params.toString()}`));
+        if (!res.ok) throw new Error('Failed to load paginated rounds');
+        setRoundsPage(await res.json());
+      } catch (err) {
+        setStatusMsg({ type: 'error', text: err.message });
+      } finally {
+        setRoundsLoading(false);
+      }
+    },
+    []
+  );
+
+  const fetchLedgersPage = useCallback(
+    async ({ page = 0, size = 25, username = '', entryType = 'ALL' } = {}) => {
+      setLedgersQuery({ page, size, username, entryType });
+      setLedgerLoading(true);
+      try {
+        const params = new URLSearchParams({ page: String(page), size: String(size) });
+        if (username.trim()) params.set('username', username.trim());
+        if (entryType && entryType !== 'ALL') params.set('entryType', entryType);
+        const res = await fetch(apiUrl(`/api/admin/ledgers/page?${params.toString()}`));
+        if (!res.ok) throw new Error('Failed to load wallet ledgers');
+        setLedgersPage(await res.json());
+      } catch (err) {
+        setStatusMsg({ type: 'error', text: err.message });
+      } finally {
+        setLedgerLoading(false);
+      }
+    },
+    []
+  );
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, roundsRes, playersRes, cfgRes, hpRes] = await Promise.all([
+      const [dashRes, playersRes, cfgRes, hpRes] = await Promise.all([
         fetch(apiUrl('/api/admin/dashboard')),
-        fetch(apiUrl('/api/admin/rounds?limit=100')),
         fetch(apiUrl('/api/admin/players')),
         fetch(apiUrl('/api/admin/config')),
         fetch(apiUrl('/api/admin/house-profit')),
       ]);
-      if (!dashRes.ok || !roundsRes.ok || !playersRes.ok || !cfgRes.ok || !hpRes.ok) {
+      if (!dashRes.ok || !playersRes.ok || !cfgRes.ok || !hpRes.ok) {
         throw new Error('Failed to load admin telemetry from backend');
       }
-      const [dashData, roundsData, playersData, cfgData, hpData] = await Promise.all([
+      const [dashData, playersData, cfgData, hpData] = await Promise.all([
         dashRes.json(),
-        roundsRes.json(),
         playersRes.json(),
         cfgRes.json(),
         hpRes.json(),
       ]);
       setDashboard(dashData);
-      setRounds(roundsData);
       setPlayers(playersData);
       setConfigForm(cfgData);
       setHouseProfitConfig(hpData);
@@ -101,8 +128,9 @@ export default function App() {
 
   useEffect(() => {
     fetchAll();
-    fetchLedgers();
-  }, [fetchAll, fetchLedgers]);
+    fetchRoundsPage({ page: 0, size: 20, search: '', onlyGuarded: false });
+    fetchLedgersPage({ page: 0, size: 25, username: '', entryType: 'ALL' });
+  }, [fetchAll, fetchRoundsPage, fetchLedgersPage]);
 
   const handlePlayerAdjust = async (playerId, payload) => {
     setStatusMsg(null);
@@ -117,7 +145,7 @@ export default function App() {
         throw new Error(data.error || 'Failed to update player');
       }
       setStatusMsg({ type: 'ok', text: 'Player wallet & status updated.' });
-      await Promise.all([fetchAll(), fetchLedgers()]);
+      await Promise.all([fetchAll(), fetchLedgersPage(ledgersQuery)]);
     } catch (err) {
       setStatusMsg({ type: 'error', text: err.message });
     }
@@ -173,7 +201,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex min-h-screen bg-[#090d16] text-slate-100">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
       <AdminSidebar
         activeRoute={route}
         onNavigate={navigate}
@@ -189,11 +217,12 @@ export default function App() {
         <AdminNavbar
           activeRoute={route}
           houseProfitConfig={houseProfitConfig || dashboard?.houseProfitConfig}
-          loading={loading}
+          loading={loading || roundsLoading || ledgerLoading}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onRefresh={() => {
             fetchAll();
-            if (route === 'ledgers') fetchLedgers();
+            fetchRoundsPage(roundsQuery);
+            fetchLedgersPage(ledgersQuery);
           }}
         />
 
@@ -209,10 +238,12 @@ export default function App() {
               onSave={handleSaveHouseProfit}
             />
           )}
-          {route === 'rounds' && <RoundsPage rounds={rounds} />}
+          {route === 'rounds' && (
+            <RoundsPage roundsPage={roundsPage} loading={roundsLoading} onQueryRounds={fetchRoundsPage} />
+          )}
           {route === 'players' && <PlayersPage players={players} onAdjustPlayer={handlePlayerAdjust} />}
           {route === 'ledgers' && (
-            <LedgersPage ledgers={ledgers} loading={ledgerLoading} onQueryLedgers={fetchLedgers} />
+            <LedgersPage ledgersPage={ledgersPage} loading={ledgerLoading} onQueryLedgers={fetchLedgersPage} />
           )}
           {route === 'config' && (
             <TableConfigPage configForm={configForm} onChange={setConfigForm} onSave={handleSaveConfig} />

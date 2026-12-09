@@ -17,12 +17,17 @@ import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
 import com.casino.roulette.repository.WalletLedgerRepository;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @Service
 public class AdminService {
@@ -32,19 +37,22 @@ public class AdminService {
     private final TableConfigRepository tableConfigRepository;
     private final WalletLedgerRepository walletLedgerRepository;
     private final WalletService walletService;
+    private final MongoTemplate mongoTemplate;
 
     public AdminService(
             SpinRoundRepository spinRoundRepository,
             PlayerRepository playerRepository,
             TableConfigRepository tableConfigRepository,
             WalletLedgerRepository walletLedgerRepository,
-            WalletService walletService
+            WalletService walletService,
+            MongoTemplate mongoTemplate
     ) {
         this.spinRoundRepository = spinRoundRepository;
         this.playerRepository = playerRepository;
         this.tableConfigRepository = tableConfigRepository;
         this.walletLedgerRepository = walletLedgerRepository;
         this.walletService = walletService;
+        this.mongoTemplate = mongoTemplate;
     }
 
     public DashboardStatsResponse getDashboardStats() {
@@ -219,6 +227,44 @@ public class AdminService {
                 .toList();
     }
 
+    public PageResponse<RoundSummaryDto> getRoundsPage(int page, int size, String search, boolean onlyGuarded) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(5, Math.min(size, 100));
+
+        Query query = new Query();
+        List<Criteria> filters = new ArrayList<>();
+        if (onlyGuarded) {
+            filters.add(Criteria.where("profitAdjusted").is(true));
+        }
+        if (search != null && !search.isBlank()) {
+            String trimmed = search.trim();
+            String escaped = Pattern.quote(trimmed);
+            List<Criteria> searchOrs = new ArrayList<>();
+            searchOrs.add(Criteria.where("playerUsername").regex(escaped, "i"));
+            searchOrs.add(Criteria.where("sessionId").regex(escaped, "i"));
+            searchOrs.add(Criteria.where("_id").regex(escaped, "i"));
+            searchOrs.add(Criteria.where("winningPocket").is(trimmed));
+            try {
+                searchOrs.add(Criteria.where("roundNumber").is(Long.parseLong(trimmed)));
+            } catch (NumberFormatException ignored) {
+                // Non-numeric search terms only match text fields.
+            }
+            filters.add(new Criteria().orOperator(searchOrs));
+        }
+        if (!filters.isEmpty()) {
+            query.addCriteria(new Criteria().andOperator(filters));
+        }
+
+        long total = mongoTemplate.count(query, SpinRound.class);
+        query.with(Sort.by(Sort.Direction.DESC, "roundNumber"))
+                .with(PageRequest.of(safePage, safeSize));
+        List<RoundSummaryDto> items = mongoTemplate.find(query, SpinRound.class).stream()
+                .map(this::toRoundSummaryDto)
+                .toList();
+
+        return toPageResponse(items, safePage, safeSize, total);
+    }
+
     public List<PlayerDto> getPlayers() {
         return playerRepository.findAll().stream()
                 .sorted(Comparator.comparing(Player::getCreatedAt))
@@ -317,19 +363,54 @@ public class AdminService {
         }
 
         return ledgers.stream()
-                .map(l -> new WalletLedgerDto(
-                        l.getId(),
-                        l.getPlayerUsername(),
-                        l.getRoundNumber(),
-                        l.getRoundId(),
-                        l.getEntryType(),
-                        l.getAmount(),
-                        l.getBalanceBefore(),
-                        l.getBalanceAfter(),
-                        l.getTranId(),
-                        l.getCreatedAt()
-                ))
+                .map(this::toLedgerDto)
                 .toList();
+    }
+
+    public PageResponse<WalletLedgerDto> getLedgersPage(int page, int size, String username, String entryType) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(5, Math.min(size, 100));
+
+        Query query = new Query();
+        List<Criteria> filters = new ArrayList<>();
+        if (username != null && !username.isBlank()) {
+            filters.add(Criteria.where("playerUsername").regex(Pattern.quote(username.trim()), "i"));
+        }
+        if (entryType != null && !entryType.isBlank() && !"ALL".equalsIgnoreCase(entryType.trim())) {
+            filters.add(Criteria.where("entryType").is(entryType.trim().toUpperCase()));
+        }
+        if (!filters.isEmpty()) {
+            query.addCriteria(new Criteria().andOperator(filters));
+        }
+
+        long total = mongoTemplate.count(query, WalletLedger.class);
+        query.with(Sort.by(Sort.Direction.DESC, "createdAt"))
+                .with(PageRequest.of(safePage, safeSize));
+        List<WalletLedgerDto> items = mongoTemplate.find(query, WalletLedger.class).stream()
+                .map(this::toLedgerDto)
+                .toList();
+
+        return toPageResponse(items, safePage, safeSize, total);
+    }
+
+    private WalletLedgerDto toLedgerDto(WalletLedger l) {
+        return new WalletLedgerDto(
+                l.getId(),
+                l.getPlayerUsername(),
+                l.getRoundNumber(),
+                l.getRoundId(),
+                l.getEntryType(),
+                l.getAmount(),
+                l.getBalanceBefore(),
+                l.getBalanceAfter(),
+                l.getTranId(),
+                l.getCreatedAt()
+        );
+    }
+
+    private <T> PageResponse<T> toPageResponse(List<T> items, int page, int size, long total) {
+        int totalPages = total == 0 ? 1 : (int) Math.ceil((double) total / size);
+        return new PageResponse<>(items, page, size, total, totalPages);
     }
 
     private HouseProfitConfigDto toHouseProfitConfigDto(TableConfig config) {

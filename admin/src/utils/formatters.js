@@ -57,15 +57,15 @@ export const LEDGER_ENTRY_TYPES = ['ALL', 'BET', 'WIN', 'OPS_SYNC', 'ADMIN_ADJUS
 
 export function formatMoney(value) {
   const num = Number(value ?? 0);
-  if (Number.isNaN(num)) return '$0.00';
-  return `$${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (Number.isNaN(num)) return '₹0.00';
+  return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function formatSignedMoney(value) {
   const num = Number(value ?? 0);
-  if (Number.isNaN(num)) return '$0.00';
+  if (Number.isNaN(num)) return '₹0.00';
   const sign = num > 0 ? '+' : num < 0 ? '-' : '';
-  return `${sign}$${Math.abs(num).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}₹${Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function formatPercent(value) {

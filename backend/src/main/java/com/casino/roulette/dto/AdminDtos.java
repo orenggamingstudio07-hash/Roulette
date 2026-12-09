@@ -132,4 +132,12 @@ public final class AdminDtos {
             boolean tableOpen,
             boolean provablyFairEnabled
     ) {}
+
+    public record PageResponse<T>(
+            List<T> items,
+            int page,
+            int size,
+            long totalElements,
+            int totalPages
+    ) {}
 }

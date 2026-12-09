@@ -58,14 +58,14 @@ export function AnalyticsPage({ dashboard }) {
 
       <WheelHeatmapCard pocketCounts={dashboard?.pocketCounts} />
 
-      <div className="rounded-2xl border border-white/10 bg-[#0f1626] p-5 text-xs text-slate-400">
-        <div className="flex items-center gap-2 font-semibold text-slate-200">
-          <BarChart3 className="h-4 w-4 text-amber-400" />
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-600 shadow-sm">
+        <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <BarChart3 className="h-4 w-4 text-amber-600" />
           <span>Analytics Methodology</span>
         </div>
         <p className="mt-1.5">
           Lifetime totals (Handle, Payouts, Net House Profit, Actual RTP, and Actual House Edge) are aggregated across all
-          settled MongoDB <span className="font-mono-num text-slate-300">spin_rounds</span>. Bet-type breakdown, pocket
+          settled MongoDB <span className="font-mono-num text-slate-900">spin_rounds</span>. Bet-type breakdown, pocket
           heatmap, and cumulative profit trendlines sample the most recent 200 settled rounds.
         </p>
       </div>

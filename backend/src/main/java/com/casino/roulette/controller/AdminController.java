@@ -29,6 +29,16 @@ public class AdminController {
         return adminService.getRounds(limit);
     }
 
+    @GetMapping("/rounds/page")
+    public PageResponse<RoundSummaryDto> getRoundsPage(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "false") boolean onlyGuarded
+    ) {
+        return adminService.getRoundsPage(page, size, search, onlyGuarded);
+    }
+
     @GetMapping("/players")
     public List<PlayerDto> getPlayers() {
         return adminService.getPlayers();
@@ -66,5 +76,15 @@ public class AdminController {
             @RequestParam(defaultValue = "100") int limit
     ) {
         return adminService.getLedgers(username, entryType, limit);
+    }
+
+    @GetMapping("/ledgers/page")
+    public PageResponse<WalletLedgerDto> getLedgersPage(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String username,
+            @RequestParam(required = false) String entryType
+    ) {
+        return adminService.getLedgersPage(page, size, username, entryType);
     }
 }
