@@ -46,8 +46,11 @@ public class GameController {
     }
 
     @PostMapping("/spin")
-    public SpinResponse spin(@Valid @RequestBody SpinRequest request) {
-        return gameService.spin(request);
+    public SpinResponse spin(
+            @Valid @RequestBody SpinRequest request,
+            @RequestHeader(value = "x-idempotency-key", required = false) String idempotencyKey
+    ) {
+        return gameService.spin(request, idempotencyKey);
     }
 
     @PostMapping("/verify")

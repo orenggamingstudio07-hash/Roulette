@@ -55,11 +55,16 @@ class RouletteApiTest {
                 testSessionId
         );
 
-        SpinResponse res = gameService.spin(req);
+        String idemHeader = "idem-" + java.util.UUID.randomUUID();
+        SpinResponse res = gameService.spin(req, idemHeader);
         assertNotNull(res.winningPocket());
         assertEquals(new BigDecimal("15.00"), res.totalStake());
         assertEquals(stateBefore.currentServerSeedHash(), res.serverSeedHash());
         assertNotEquals(res.serverSeedHash(), res.nextServerSeedHash());
+
+        SpinResponse duplicateRes = gameService.spin(req, idemHeader);
+        assertEquals(res.roundNumber(), duplicateRes.roundNumber());
+        assertEquals(res.updatedBalance(), duplicateRes.updatedBalance());
 
         var verify = gameService.verifyFairness(new VerifyRequest(
                 res.revealedServerSeed(),

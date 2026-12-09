@@ -10,6 +10,7 @@ import com.casino.roulette.engine.AmericanWheel;
 import com.casino.roulette.engine.ProvablyFairRng;
 import com.casino.roulette.repository.PlayerRepository;
 import com.casino.roulette.repository.TableConfigRepository;
+import com.casino.roulette.repository.WalletLedgerRepository;
 import com.casino.roulette.service.GameService;
 import com.casino.roulette.service.OperationsWalletClient;
 import com.casino.roulette.service.OperationsWalletClient.WalletBusinessRefusalException;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -46,6 +48,11 @@ class OperationsWalletIntegrationTest {
     private static final AtomicInteger fail502Count = new AtomicInteger(0);
     private static final AtomicInteger failWin502Count = new AtomicInteger(0);
 
+    private static boolean isWinTransferCall(String reqBody) {
+        return reqBody.contains("\"bet\":0.00")
+                && (reqBody.contains("-2\"") || reqBody.contains("\"game_type\":\"win\""));
+    }
+
     @BeforeAll
     static void startMockOperationsServer() throws IOException {
         mockOpsServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -67,7 +74,7 @@ class OperationsWalletIntegrationTest {
             int status = 200;
             String json;
             if (fail502Count.getAndDecrement() > 0
-                    || (reqBody.contains("\"game_type\":\"win\"") && failWin502Count.getAndDecrement() > 0)) {
+                    || (isWinTransferCall(reqBody) && failWin502Count.getAndDecrement() > 0)) {
                 status = 502;
                 json = "{\"status\":false,\"code\":\"ERR-0021\",\"message\":\"Bad gateway\"}";
             } else {
@@ -81,7 +88,7 @@ class OperationsWalletIntegrationTest {
                         json = "{\"status\":false,\"code\":\"ERR-0011\",\"message\":\"Session expired\"}";
                     }
                     case "REFUSE_WIN_400" -> {
-                        if (reqBody.contains("\"game_type\":\"win\"")) {
+                        if (isWinTransferCall(reqBody)) {
                             status = 400;
                             json = "{\"status\":false,\"message\":\"Win payout rejected\"}";
                         } else if (reqBody.contains("\"game_type\":\"refund\"")) {
@@ -90,7 +97,7 @@ class OperationsWalletIntegrationTest {
                             json = "{\"status\":true,\"message\":1490.75}";
                         }
                     }
-                    case "WIN_OK" -> json = reqBody.contains("\"game_type\":\"win\"")
+                    case "WIN_OK" -> json = isWinTransferCall(reqBody)
                             ? "{\"status\":true,\"message\":1840.75}"
                             : "{\"status\":true,\"message\":1490.75}";
                     case "REFUND_OK" -> json = "{\"status\":true,\"message\":1500.75}";
@@ -118,7 +125,7 @@ class OperationsWalletIntegrationTest {
     static void registerProps(DynamicPropertyRegistry registry) {
         registry.add("spring.mongodb.uri", () -> "mongodb://127.0.0.1:27017/roulette_test_db");
         registry.add("operations.wallet.enabled", () -> "true");
-        registry.add("operations.wallet.settlement-mode", () -> "bet_win");
+        registry.add("operations.wallet.settlement-mode", () -> "split_spin");
         registry.add("operations.wallet.base-url", () -> "http://127.0.0.1:" + mockOpsServer.getAddress().getPort());
         registry.add("operations.wallet.internal-key", () -> "test-secret-key");
     }
@@ -134,6 +141,9 @@ class OperationsWalletIntegrationTest {
 
     @Autowired
     private TableConfigRepository tableConfigRepository;
+
+    @Autowired
+    private WalletLedgerRepository walletLedgerRepository;
 
     @Autowired
     private ProvablyFairRng rng;
@@ -164,6 +174,7 @@ class OperationsWalletIntegrationTest {
         fail502Count.set(0);
         failWin502Count.set(0);
         transferRequests.clear();
+        String runTag = java.util.UUID.randomUUID().toString().substring(0, 8);
 
         // 1. Initial balance (2051)
         var player = gameService.bootOperatorSession(new SessionBootRequest(
@@ -181,12 +192,12 @@ class OperationsWalletIntegrationTest {
         assertTrue(lastBalanceReq.get().contains("\"token\":\"1e5e5ad8-a2b09164-b240b1f1-e1ef5c62\""));
         assertEquals(new BigDecimal("1500.75"), player.balance());
 
-        // 2. Transient 502 retry reuses exact same -bet tranid internally (losing spin sends only 'bet')
+        // 2. Transient 502 retry reuses exact same -1 tranid internally (losing spin sends only Call 1 'spin' debit)
         fail502Count.set(1);
-        String losePocket1 = pickLosingPocket("seed-1");
+        String losePocket1 = pickLosingPocket("seed-1-" + runTag);
         var spinRes = gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-1",
+                "seed-1-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(losePocket1), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -195,23 +206,23 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-abc"
+                "client-spin-abc-" + runTag
         ));
         assertEquals(2, transferRequests.size());
         assertEquals(transferRequests.get(0), transferRequests.get(1));
         assertTrue(transferRequests.get(0).contains("\"gid\":1001"));
         assertTrue(transferRequests.get(0).contains("\"ttype\":1"));
-        assertTrue(transferRequests.get(0).contains("\"game_type\":\"bet\""));
-        assertTrue(transferRequests.get(0).contains("-bet\""));
+        assertTrue(transferRequests.get(0).contains("\"game_type\":\"spin\""));
+        assertTrue(transferRequests.get(0).contains("-1\""));
         assertEquals(new BigDecimal("1490.75"), spinRes.updatedBalance());
 
-        // 3. Exhausted 502s throw WalletTransientException, and client retry reuses exact same -bet tranid
+        // 3. Exhausted 502s throw WalletTransientException, and client retry reuses exact same -1 tranid
         long nonceBeforeTransient = gameService.getGameState().nextNonce();
         fail502Count.set(3);
-        String losePocket2 = pickLosingPocket("seed-2");
+        String losePocket2 = pickLosingPocket("seed-2-" + runTag);
         assertThrows(WalletTransientException.class, () -> gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-2",
+                "seed-2-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(losePocket2), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -220,7 +231,7 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-retry-xyz"
+                "client-spin-retry-xyz-" + runTag
         )));
         assertEquals(nonceBeforeTransient, gameService.getGameState().nextNonce());
 
@@ -228,7 +239,7 @@ class OperationsWalletIntegrationTest {
         fail502Count.set(0);
         var retryRes = gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-2",
+                "seed-2-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(losePocket2), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -237,7 +248,7 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-retry-xyz"
+                "client-spin-retry-xyz-" + runTag
         ));
         assertEquals(transferRequests.get(beforeRetryIdx), transferRequests.get(transferRequests.size() - 1));
         assertEquals(nonceBeforeTransient + 1, gameService.getGameState().nextNonce());
@@ -248,7 +259,7 @@ class OperationsWalletIntegrationTest {
         transferMode.set("REFUSE_400");
         assertThrows(WalletBusinessRefusalException.class, () -> gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-3",
+                "seed-3-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -257,7 +268,7 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-refuse"
+                "client-spin-refuse-" + runTag
         )));
         assertEquals(nonceBeforeRefuse, gameService.getGameState().nextNonce());
 
@@ -265,7 +276,7 @@ class OperationsWalletIntegrationTest {
         transferMode.set("EXPIRED_401");
         assertThrows(WalletSessionExpiredException.class, () -> gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-4",
+                "seed-4-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -274,19 +285,17 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-expired"
+                "client-spin-expired-" + runTag
         )));
 
-        // 6. Winning payout spin sends separate 'bet' (bet > 0, win = 0) then 'win' (bet = 0, win > 0),
-        //    and retries transient 'win' failure without re-sending 'bet'
+        // 6. Winning payout spin sends Call 1 (-1: bet > 0, win = 0) then Call 2 (-2: bet = 0, win > 0), both game_type="spin"
         transferMode.set("WIN_OK");
         transferRequests.clear();
-        String winningPocket = predictNextPocket("seed-win");
-        // Fail the 2nd request (the 'win' step after 'bet' succeeds) across 3 internal attempts
+        String winningPocket = predictNextPocket("seed-win-" + runTag);
         fail502Count.set(0);
         var winRes = gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-win",
+                "seed-win-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(winningPocket), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -295,13 +304,15 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-win"
+                "client-spin-win-" + runTag
         ));
         assertEquals(2, transferRequests.size());
-        assertTrue(transferRequests.get(0).contains("\"game_type\":\"bet\""));
+        assertTrue(transferRequests.get(0).contains("\"game_type\":\"spin\""));
+        assertTrue(transferRequests.get(0).contains("-1\""));
         assertTrue(transferRequests.get(0).contains("\"bet\":10.00"));
         assertTrue(transferRequests.get(0).contains("\"win\":0.00"));
-        assertTrue(transferRequests.get(1).contains("\"game_type\":\"win\""));
+        assertTrue(transferRequests.get(1).contains("\"game_type\":\"spin\""));
+        assertTrue(transferRequests.get(1).contains("-2\""));
         assertTrue(transferRequests.get(1).contains("\"bet\":0.00"));
         assertTrue(transferRequests.get(1).contains("\"win\":360.00"));
         assertEquals(new BigDecimal("1840.75"), winRes.updatedBalance());
@@ -310,13 +321,13 @@ class OperationsWalletIntegrationTest {
                 playerRepository.findByUsername("alpha-test__alice").orElseThrow().getBalance()
         );
 
-        // 6b. Transient 502 exhausting 'win' retries skips 'bet' on client retry and only retries 'win'
+        // 6b. Transient 502 exhausting Call 2 (-2) skips Call 1 (-1) on client retry and only retries Call 2 (-2)
         transferRequests.clear();
         failWin502Count.set(3);
-        String winningPocketRetry = predictNextPocket("seed-win-retry");
+        String winningPocketRetry = predictNextPocket("seed-win-retry-" + runTag);
         assertThrows(WalletTransientException.class, () -> gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-win-retry",
+                "seed-win-retry-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(winningPocketRetry), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -325,18 +336,18 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-win-retry"
+                "client-spin-win-retry-" + runTag
         )));
-        assertEquals(4, transferRequests.size()); // 1 bet + 3 failed win attempts
-        assertTrue(transferRequests.get(0).contains("\"game_type\":\"bet\""));
+        assertEquals(4, transferRequests.size()); // 1 bet (-1) + 3 failed win (-2) attempts
+        assertTrue(transferRequests.get(0).contains("-1\""));
         String failedWinReq = transferRequests.get(3);
-        assertTrue(failedWinReq.contains("\"game_type\":\"win\""));
+        assertTrue(failedWinReq.contains("-2\""));
 
         transferRequests.clear();
         failWin502Count.set(0);
         var winRetryRes = gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-win-retry",
+                "seed-win-retry-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(winningPocketRetry), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -345,19 +356,37 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-win-retry"
+                "client-spin-win-retry-" + runTag
         ));
-        assertEquals(1, transferRequests.size()); // ONLY win retried, bet NOT re-sent!
+        assertEquals(1, transferRequests.size()); // ONLY Call 2 (-2) retried, Call 1 (-1) NOT re-sent!
         assertEquals(failedWinReq, transferRequests.get(0));
         assertEquals(new BigDecimal("1840.75"), winRetryRes.updatedBalance());
 
-        // 7. If 'win' fails with a business refusal after 'bet' succeeded, backend automatically issues a refund
+        // 6c. Persistent idempotency returns cached SpinResponse without hitting Operations again
+        transferRequests.clear();
+        var cachedRes = gameService.spin(new SpinRequest(
+                "Alice",
+                "seed-win-retry-" + runTag,
+                List.of(new BetRequest(BetType.STRAIGHT, List.of(winningPocketRetry), new BigDecimal("10.00"))),
+                null,
+                "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
+                "ALPHA-TEST",
+                "1001",
+                "roulette_vip",
+                "ext-1",
+                "u123",
+                "client-spin-win-retry-" + runTag
+        ));
+        assertEquals(0, transferRequests.size());
+        assertEquals(winRetryRes.roundNumber(), cachedRes.roundNumber());
+
+        // 7. If Call 2 (-2) fails with a business refusal after Call 1 (-1) succeeded, backend automatically issues a refund
         transferRequests.clear();
         transferMode.set("REFUSE_WIN_400");
-        String winningPocketForRefund = predictNextPocket("seed-win-refuse");
+        String winningPocketForRefund = predictNextPocket("seed-win-refuse-" + runTag);
         assertThrows(WalletBusinessRefusalException.class, () -> gameService.spin(new SpinRequest(
                 "Alice",
-                "seed-win-refuse",
+                "seed-win-refuse-" + runTag,
                 List.of(new BetRequest(BetType.STRAIGHT, List.of(winningPocketForRefund), new BigDecimal("10.00"))),
                 null,
                 "1e5e5ad8-a2b09164-b240b1f1-e1ef5c62",
@@ -366,17 +395,20 @@ class OperationsWalletIntegrationTest {
                 "roulette_vip",
                 "ext-1",
                 "u123",
-                "client-spin-win-refuse"
+                "client-spin-win-refuse-" + runTag
         )));
         assertEquals(3, transferRequests.size());
-        assertTrue(transferRequests.get(0).contains("\"game_type\":\"bet\""));
-        assertTrue(transferRequests.get(1).contains("\"game_type\":\"win\""));
+        assertTrue(transferRequests.get(0).contains("-1\""));
+        assertTrue(transferRequests.get(1).contains("-2\""));
         assertTrue(transferRequests.get(2).contains("\"game_type\":\"refund\""));
         assertTrue(transferRequests.get(2).contains("\"ttype\":2"));
         assertEquals(
                 new BigDecimal("1500.75"),
                 playerRepository.findByUsername("alpha-test__alice").orElseThrow().getBalance()
         );
+        var ledgers = walletLedgerRepository.findByPlayerUsernameOrderByCreatedAtDesc("alpha-test__alice", PageRequest.of(0, 5));
+        assertFalse(ledgers.isEmpty());
+        assertEquals("REFUND", ledgers.get(0).getEntryType());
 
         // 8. Refund transfer (game_type: "refund", ttype: 2, tranid: 1001-rnd8841-refund) syncs DB mirror too
         transferMode.set("REFUND_OK");

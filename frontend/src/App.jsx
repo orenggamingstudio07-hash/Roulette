@@ -493,7 +493,10 @@ export default function App() {
     try {
       const res = await fetch(apiUrl('/api/game/spin'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotency-key': activeClientSpinId,
+        },
         body: JSON.stringify({
           username: usernameRef.current,
           clientSeed: 'monte-carlo-vip-seed',

@@ -1,5 +1,6 @@
 package com.casino.roulette.service;
 
+import com.casino.roulette.config.MongoConfig;
 import com.casino.roulette.domain.*;
 import com.casino.roulette.dto.GameDtos.*;
 import com.casino.roulette.engine.AmericanWheel;
@@ -7,15 +8,18 @@ import com.casino.roulette.engine.ProvablyFairRng;
 import com.casino.roulette.repository.PlayerRepository;
 import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
+import com.mongodb.client.MongoClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Supplier;
 
 @Service
 public class GameService {
@@ -23,26 +27,22 @@ public class GameService {
     private static final long BETTING_MS = 15_000L;
     private static final long SPIN_MS = 11_500L;
     private static final long RESULT_MS = 5_500L;
-    private static final int MAX_PENDING_INTENTS = 5_000;
 
     private final PlayerRepository playerRepository;
     private final TableConfigRepository tableConfigRepository;
     private final SpinRoundRepository spinRoundRepository;
     private final ProvablyFairRng rng;
     private final OperationsWalletClient operationsWalletClient;
-    private final boolean splitBetWinSettlement;
+    private final WalletService walletService;
+    private final IdempotencyService idempotencyService;
+    private final TransactionTemplate transactionTemplate;
+    private final MongoClient mongoClient;
+    private final String mongoTransactionsMode;
+    private final SettlementMode settlementMode;
     private final String providerCode;
     private final String providerGameCode;
     private final String defaultGid;
     private final String defaultCurrency;
-    private final Map<String, PendingSpinIntent> pendingOperatorSpins = Collections.synchronizedMap(
-            new LinkedHashMap<>(256, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, PendingSpinIntent> eldest) {
-                    return size() > MAX_PENDING_INTENTS;
-                }
-            }
-    );
 
     public GameService(
             PlayerRepository playerRepository,
@@ -50,7 +50,12 @@ public class GameService {
             SpinRoundRepository spinRoundRepository,
             ProvablyFairRng rng,
             OperationsWalletClient operationsWalletClient,
-            @Value("${operations.wallet.settlement-mode:bet_win}") String settlementMode,
+            WalletService walletService,
+            IdempotencyService idempotencyService,
+            TransactionTemplate transactionTemplate,
+            MongoClient mongoClient,
+            @Value("${app.mongo.transactions-enabled:auto}") String mongoTransactionsMode,
+            @Value("${operations.wallet.settlement-mode:split_spin}") String settlementMode,
             @Value("${provider.code:AMERICAN_ROULETTE_VIP}") String providerCode,
             @Value("${provider.game-code:american_roulette}") String providerGameCode,
             @Value("${provider.default-gid:1001}") String defaultGid,
@@ -61,7 +66,12 @@ public class GameService {
         this.spinRoundRepository = spinRoundRepository;
         this.rng = rng;
         this.operationsWalletClient = operationsWalletClient;
-        this.splitBetWinSettlement = !"spin".equalsIgnoreCase(settlementMode == null ? "" : settlementMode.trim());
+        this.walletService = walletService;
+        this.idempotencyService = idempotencyService;
+        this.transactionTemplate = transactionTemplate;
+        this.mongoClient = mongoClient;
+        this.mongoTransactionsMode = mongoTransactionsMode;
+        this.settlementMode = SettlementMode.fromConfig(settlementMode);
         this.providerCode = hasText(providerCode) ? providerCode.trim() : "AMERICAN_ROULETTE_VIP";
         this.providerGameCode = hasText(providerGameCode) ? providerGameCode.trim() : "american_roulette";
         this.defaultGid = hasText(defaultGid) ? defaultGid.trim() : "1001";
@@ -209,10 +219,18 @@ public class GameService {
                 : (hasText(request.userId()) ? request.userId().trim() : null);
         if (lookupName != null) {
             String playerKey = resolvePlayerKey(lookupName, request.partnerCode());
-            playerRepository.findByUsername(playerKey).ifPresent(p -> {
-                p.setBalance(refundedBalance);
-                playerRepository.save(p);
-            });
+            playerRepository.findByUsername(playerKey).ifPresent(p ->
+                    walletService.syncAuthoritativeBalance(
+                            p,
+                            refundedBalance,
+                            BigDecimal.ZERO,
+                            BigDecimal.ZERO,
+                            "REFUND",
+                            0L,
+                            request.roundId().trim(),
+                            effectiveGid + "-" + request.roundId().trim() + "-refund"
+                    )
+            );
         }
         return refundedBalance;
     }
@@ -243,11 +261,25 @@ public class GameService {
         if (player.getStatus() == PlayerStatus.SUSPENDED) {
             throw new IllegalStateException("Account is suspended by casino administration");
         }
-        player.setBalance(player.getBalance().add(request.amount()).setScale(2, RoundingMode.HALF_UP));
-        return toPlayerDto(playerRepository.save(player));
+        BigDecimal nextBalance = player.getBalance().add(request.amount()).setScale(2, RoundingMode.HALF_UP);
+        Player saved = walletService.syncAuthoritativeBalance(
+                player,
+                nextBalance,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                "TOPUP",
+                0L,
+                "topup",
+                "topup-" + System.currentTimeMillis()
+        );
+        return toPlayerDto(saved);
     }
 
     public synchronized SpinResponse spin(SpinRequest request) {
+        return spin(request, null);
+    }
+
+    public synchronized SpinResponse spin(SpinRequest request, String idempotencyHeader) {
         TableConfig config = getOrCreateConfigForUpdate();
         if (!config.isTableOpen()) {
             throw new IllegalStateException("Table is currently closed for maintenance by Admin");
@@ -284,6 +316,15 @@ public class GameService {
             throw new IllegalStateException("Your account is suspended. Contact table administrator.");
         }
 
+        // Persistent MongoDB idempotency lookup (x-idempotency-key header or clientSpinId)
+        String idempotencyKey = resolveIdempotencyKey(idempotencyHeader, request, operatorMode, normalizedUser);
+        IdempotencyRecord existingRecord = idempotencyKey != null
+                ? idempotencyService.find(idempotencyKey).orElse(null)
+                : null;
+        if (existingRecord != null && existingRecord.getCompletedResponse() != null) {
+            return existingRecord.getCompletedResponse();
+        }
+
         // Validate every bet & compute total stake
         List<BetRequest> rawBets = request.bets() == null ? List.of() : request.bets();
         List<ValidatedBet> validatedBets = new ArrayList<>(rawBets.size());
@@ -314,46 +355,51 @@ public class GameService {
             throw new IllegalArgumentException("Insufficient balance (" + player.getBalance() + ") for total wager " + totalStake);
         }
 
-        // Idempotent retry lookup for operator mode (preserves exact tranid & round outcome across 502/timeout retries)
-        String idempotencyKey = (operatorMode && hasText(request.clientSpinId()))
-                ? request.token().trim() + ":" + request.clientSpinId().trim()
-                : null;
-        PendingSpinIntent existingIntent = idempotencyKey != null ? pendingOperatorSpins.get(idempotencyKey) : null;
-        if (existingIntent != null && existingIntent.completedResponse() != null) {
-            return existingIntent.completedResponse();
-        }
-
         // Provably fair spin execution (reuses frozen intent on transient retry)
-        String serverSeed = existingIntent != null ? existingIntent.serverSeed() : config.getCurrentServerSeed();
-        String serverSeedHash = existingIntent != null ? existingIntent.serverSeedHash() : config.getCurrentServerSeedHash();
-        long nonce = existingIntent != null ? existingIntent.nonce() : config.getNextNonce();
+        String serverSeed = existingRecord != null ? existingRecord.getServerSeed() : config.getCurrentServerSeed();
+        String serverSeedHash = existingRecord != null ? existingRecord.getServerSeedHash() : config.getCurrentServerSeedHash();
+        long nonce = existingRecord != null ? existingRecord.getNonce() : config.getNextNonce();
         String clientSeed = (request.clientSeed() == null || request.clientSeed().isBlank())
                 ? "monte-carlo-default"
                 : request.clientSeed().trim();
 
-        int wheelIndex = existingIntent != null
-                ? existingIntent.wheelIndex()
+        int wheelIndex = existingRecord != null
+                ? existingRecord.getWheelIndex()
                 : rng.derivePocketIndex(serverSeed, clientSeed, nonce);
         String winningPocket = AmericanWheel.getPocketAt(wheelIndex);
         PocketColor pocketColor = AmericanWheel.getColor(winningPocket);
 
         // Settle bets
-        BigDecimal totalPayout = BigDecimal.ZERO;
+        BigDecimal totalPayout = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         List<BetSettlement> settlements = new ArrayList<>(validatedBets.size());
 
-        long nextRoundNum = existingIntent != null
-                ? existingIntent.roundNumber()
+        long nextRoundNum = existingRecord != null
+                ? existingRecord.getRoundNumber()
                 : spinRoundRepository.findMaxRoundNumber() + 1;
-        String roundId = existingIntent != null ? existingIntent.roundId() : "rnd" + nextRoundNum;
+        String roundId = existingRecord != null ? existingRecord.getRoundId() : "rnd" + nextRoundNum;
         String effectiveGid = hasText(request.gid()) ? request.gid().trim() : defaultGid;
-        String tranId = existingIntent != null ? existingIntent.tranId() : effectiveGid + "-" + roundId + "-1";
-        String sessionId = existingIntent != null ? existingIntent.sessionId() : resolveSessionId(request);
+        String betTranId = existingRecord != null
+                ? existingRecord.getBetTranId()
+                : settlementMode.betTranId(effectiveGid, roundId);
+        String winTranId = existingRecord != null
+                ? existingRecord.getWinTranId()
+                : settlementMode.winTranId(effectiveGid, roundId);
+        String sessionId = existingRecord != null ? existingRecord.getSessionId() : resolveSessionId(request);
 
-        if (idempotencyKey != null && existingIntent == null) {
-            existingIntent = new PendingSpinIntent(
-                    nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, false, null, null
-            );
-            pendingOperatorSpins.put(idempotencyKey, existingIntent);
+        if (idempotencyKey != null && existingRecord == null) {
+            existingRecord = new IdempotencyRecord();
+            existingRecord.setId(idempotencyKey);
+            existingRecord.setRoundNumber(nextRoundNum);
+            existingRecord.setRoundId(roundId);
+            existingRecord.setBetTranId(betTranId);
+            existingRecord.setWinTranId(winTranId);
+            existingRecord.setSessionId(sessionId);
+            existingRecord.setServerSeed(serverSeed);
+            existingRecord.setServerSeedHash(serverSeedHash);
+            existingRecord.setNonce(nonce);
+            existingRecord.setWheelIndex(wheelIndex);
+            existingRecord.setBetSettled(false);
+            existingRecord = idempotencyService.save(existingRecord);
         }
 
         SpinRound round = new SpinRound();
@@ -392,74 +438,107 @@ public class GameService {
         round.setTotalPayoutAmount(totalPayout);
         round.setNetHouseProfit(netHouseProfit);
 
-        // Settle via Operations credit-transfer (2052) before persisting or revealing outcome
-        BigDecimal updatedBalance = operatorMode
+        // Settle via Operations credit-transfer (2052) before committing or revealing outcome
+        BigDecimal authoritativeBalance = operatorMode
                 ? settleOperatorWallet(
                         request,
                         player,
                         effectiveGid,
                         roundId,
-                        tranId,
+                        betTranId,
+                        winTranId,
                         totalStake,
                         totalPayout,
                         idempotencyKey,
-                        existingIntent
+                        existingRecord
                 )
-                : player.getBalance().subtract(totalStake).add(totalPayout).setScale(2, RoundingMode.HALF_UP);
+                : null;
+
+        final BigDecimal finalTotalStake = totalStake;
+        final BigDecimal finalTotalPayout = totalPayout;
+        final String finalTranId = (finalTotalPayout.compareTo(BigDecimal.ZERO) > 0 && settlementMode != SettlementMode.COMBINED_SPIN)
+                ? winTranId
+                : betTranId;
 
         try {
-            round = spinRoundRepository.save(round);
+            SpinResponse spinResponse = executeInTransaction(() -> {
+                Player updatedPlayer = player;
+                if (operatorMode) {
+                    updatedPlayer = walletService.syncAuthoritativeBalance(
+                            updatedPlayer,
+                            authoritativeBalance,
+                            finalTotalStake,
+                            finalTotalPayout,
+                            "OPS_SYNC",
+                            nextRoundNum,
+                            roundId,
+                            finalTranId
+                    );
+                } else {
+                    updatedPlayer = walletService.debitBet(updatedPlayer, finalTotalStake, nextRoundNum, roundId, betTranId);
+                    if (finalTotalPayout.compareTo(BigDecimal.ZERO) > 0) {
+                        updatedPlayer = walletService.creditWin(updatedPlayer, finalTotalPayout, nextRoundNum, roundId, winTranId);
+                    }
+                }
 
-            // Update player bankroll mirror with authoritative balance
-            player.setBalance(updatedBalance);
-            player.setTotalWagered(player.getTotalWagered().add(totalStake));
-            player.setTotalWon(player.getTotalWon().add(totalPayout));
-            playerRepository.save(player);
+                SpinRound savedRound = spinRoundRepository.save(round);
 
-            // Rotate server seed & record spin timestamp for refresh-proof table clock
-            String nextServerSeed = rng.generateServerSeed();
-            String nextServerSeedHash = rng.sha256(nextServerSeed);
-            long nextNonce = nonce + 1;
-            config.setCurrentServerSeed(nextServerSeed);
-            config.setCurrentServerSeedHash(nextServerSeedHash);
-            config.setNextNonce(nextNonce);
-            config.setSpinStartedAt(Instant.now());
-            config.setActiveRoundNumber(nextRoundNum);
-            config.setLastSpinRoundId(round.getId());
-            config.setUpdatedAt(Instant.now());
-            tableConfigRepository.save(config);
+                // Rotate server seed & record spin timestamp for refresh-proof table clock
+                String nextServerSeed = rng.generateServerSeed();
+                String nextServerSeedHash = rng.sha256(nextServerSeed);
+                long nextNonce = nonce + 1;
+                config.setCurrentServerSeed(nextServerSeed);
+                config.setCurrentServerSeedHash(nextServerSeedHash);
+                config.setNextNonce(nextNonce);
+                config.setSpinStartedAt(Instant.now());
+                config.setActiveRoundNumber(nextRoundNum);
+                config.setLastSpinRoundId(savedRound.getId());
+                config.setUpdatedAt(Instant.now());
+                tableConfigRepository.save(config);
 
-            SpinResponse spinResponse = new SpinResponse(
-                    nextRoundNum,
-                    winningPocket,
-                    wheelIndex,
-                    pocketColor,
-                    totalStake,
-                    totalPayout,
-                    totalPayout.subtract(totalStake).setScale(2, RoundingMode.HALF_UP),
-                    updatedBalance,
-                    settlements,
-                    serverSeed,
-                    serverSeedHash,
-                    clientSeed,
-                    nonce,
-                    nextServerSeedHash,
-                    nextNonce,
-                    round.getCreatedAt()
-            );
-            if (idempotencyKey != null) {
-                pendingOperatorSpins.put(idempotencyKey, new PendingSpinIntent(
-                        nextRoundNum, roundId, tranId, sessionId, serverSeed, serverSeedHash, nonce, wheelIndex, true, updatedBalance, spinResponse
-                ));
+                return new SpinResponse(
+                        nextRoundNum,
+                        winningPocket,
+                        wheelIndex,
+                        pocketColor,
+                        finalTotalStake,
+                        finalTotalPayout,
+                        finalTotalPayout.subtract(finalTotalStake).setScale(2, RoundingMode.HALF_UP),
+                        updatedPlayer.getBalance(),
+                        settlements,
+                        serverSeed,
+                        serverSeedHash,
+                        clientSeed,
+                        nonce,
+                        nextServerSeedHash,
+                        nextNonce,
+                        savedRound.getCreatedAt()
+                );
+            });
+
+            if (idempotencyKey != null && existingRecord != null) {
+                existingRecord.setBetSettled(true);
+                existingRecord.setBetSettledBalance(spinResponse.updatedBalance());
+                existingRecord.setCompletedResponse(spinResponse);
+                idempotencyService.save(existingRecord);
             }
             return spinResponse;
         } catch (RuntimeException persistenceEx) {
             if (operatorMode) {
-                tryRefundBet(request, effectiveGid, totalStake, roundId, player);
-                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+                tryRefundBet(request, effectiveGid, totalStake, nextRoundNum, roundId, player);
+            }
+            if (idempotencyKey != null) {
+                idempotencyService.delete(idempotencyKey);
             }
             throw persistenceEx;
         }
+    }
+
+    private SpinResponse executeInTransaction(Supplier<SpinResponse> action) {
+        if (MongoConfig.supportsTransactions(mongoClient, mongoTransactionsMode)) {
+            return transactionTemplate.execute(status -> action.get());
+        }
+        return action.get();
     }
 
     private BigDecimal settleOperatorWallet(
@@ -467,16 +546,17 @@ public class GameService {
             Player player,
             String effectiveGid,
             String roundId,
-            String tranId,
+            String betTranId,
+            String winTranId,
             BigDecimal totalStake,
             BigDecimal totalPayout,
             String idempotencyKey,
-            PendingSpinIntent existingIntent
+            IdempotencyRecord existingRecord
     ) {
         String token = request.token().trim();
         String partnerCode = request.partnerCode().trim();
 
-        if (!splitBetWinSettlement) {
+        if (settlementMode == SettlementMode.COMBINED_SPIN) {
             try {
                 return operationsWalletClient.creditTransfer(
                         token,
@@ -486,22 +566,22 @@ public class GameService {
                         totalStake,
                         totalPayout,
                         "spin",
-                        tranId,
+                        betTranId,
                         1,
                         roundId
                 );
             } catch (OperationsWalletClient.WalletBusinessRefusalException | OperationsWalletClient.WalletSessionExpiredException ex) {
-                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+                if (idempotencyKey != null) idempotencyService.delete(idempotencyKey);
                 throw ex;
             }
         }
 
-        // Split bet/win settlement: separate single-document 'bet' (bet > 0, win = 0) and 'win' (bet = 0, win > 0)
+        // Two-call split settlement:
+        // Call 1: bet = totalStake, win = 0 (game_type "spin" with -1, or "bet" with -bet)
         BigDecimal balanceAfterBet;
-        if (existingIntent != null && existingIntent.betSettled() && existingIntent.betSettledBalance() != null) {
-            balanceAfterBet = existingIntent.betSettledBalance();
+        if (existingRecord != null && existingRecord.isBetSettled() && existingRecord.getBetSettledBalance() != null) {
+            balanceAfterBet = existingRecord.getBetSettledBalance();
         } else {
-            String betTranId = effectiveGid + "-" + roundId + "-bet";
             try {
                 balanceAfterBet = operationsWalletClient.creditTransfer(
                         token,
@@ -510,30 +590,20 @@ public class GameService {
                         effectiveGid,
                         totalStake,
                         BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
-                        "bet",
+                        settlementMode.betGameType,
                         betTranId,
                         1,
                         roundId
                 );
             } catch (OperationsWalletClient.WalletBusinessRefusalException | OperationsWalletClient.WalletSessionExpiredException ex) {
-                if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+                if (idempotencyKey != null) idempotencyService.delete(idempotencyKey);
                 throw ex;
             }
 
-            if (idempotencyKey != null && existingIntent != null) {
-                pendingOperatorSpins.put(idempotencyKey, new PendingSpinIntent(
-                        existingIntent.roundNumber(),
-                        existingIntent.roundId(),
-                        existingIntent.tranId(),
-                        existingIntent.sessionId(),
-                        existingIntent.serverSeed(),
-                        existingIntent.serverSeedHash(),
-                        existingIntent.nonce(),
-                        existingIntent.wheelIndex(),
-                        true,
-                        balanceAfterBet,
-                        null
-                ));
+            if (existingRecord != null) {
+                existingRecord.setBetSettled(true);
+                existingRecord.setBetSettledBalance(balanceAfterBet);
+                idempotencyService.save(existingRecord);
             }
         }
 
@@ -541,7 +611,7 @@ public class GameService {
             return balanceAfterBet;
         }
 
-        String winTranId = effectiveGid + "-" + roundId + "-win";
+        // Call 2 (only if win > 0): bet = 0, win = totalPayout (game_type "spin" with -2, or "win" with -win)
         try {
             return operationsWalletClient.creditTransfer(
                     token,
@@ -550,17 +620,18 @@ public class GameService {
                     effectiveGid,
                     BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
                     totalPayout,
-                    "win",
+                    settlementMode.winGameType,
                     winTranId,
                     1,
                     roundId
             );
         } catch (OperationsWalletClient.WalletTransientException transientEx) {
-            // Keep intent with betSettled=true so client retry only retries the win credit
+            // Keep persisted IdempotencyRecord (betSettled=true) so retry skips Call 1 and only retries Call 2
             throw transientEx;
         } catch (RuntimeException winEx) {
-            tryRefundBet(request, effectiveGid, totalStake, roundId, player);
-            if (idempotencyKey != null) pendingOperatorSpins.remove(idempotencyKey);
+            long roundNum = existingRecord != null ? existingRecord.getRoundNumber() : 0L;
+            tryRefundBet(request, effectiveGid, totalStake, roundNum, roundId, player);
+            if (idempotencyKey != null) idempotencyService.delete(idempotencyKey);
             throw winEx;
         }
     }
@@ -569,6 +640,7 @@ public class GameService {
             SpinRequest request,
             String effectiveGid,
             BigDecimal totalStake,
+            long roundNumber,
             String roundId,
             Player player
     ) {
@@ -581,8 +653,16 @@ public class GameService {
                     totalStake,
                     roundId
             );
-            player.setBalance(refundedBalance);
-            playerRepository.save(player);
+            walletService.syncAuthoritativeBalance(
+                    player,
+                    refundedBalance,
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    "REFUND",
+                    roundNumber,
+                    roundId,
+                    effectiveGid + "-" + roundId + "-refund"
+            );
         } catch (RuntimeException ignored) {
             // Preserve original failure if refund call also fails
         }
@@ -752,19 +832,56 @@ public class GameService {
         return "sess-" + UUID.randomUUID();
     }
 
-    private record ValidatedBet(BetType betType, List<String> numbers, BigDecimal stake) {}
+    private static String resolveIdempotencyKey(
+            String idempotencyHeader,
+            SpinRequest request,
+            boolean operatorMode,
+            String normalizedUser
+    ) {
+        if (hasText(idempotencyHeader)) {
+            return "hdr:" + normalizedUser + ":" + idempotencyHeader.trim();
+        }
+        if (hasText(request.clientSpinId())) {
+            String prefix = operatorMode ? "ops:" + request.token().trim() : "std:" + normalizedUser;
+            return prefix + ":" + request.clientSpinId().trim();
+        }
+        return null;
+    }
 
-    private record PendingSpinIntent(
-            long roundNumber,
-            String roundId,
-            String tranId,
-            String sessionId,
-            String serverSeed,
-            String serverSeedHash,
-            long nonce,
-            int wheelIndex,
-            boolean betSettled,
-            BigDecimal betSettledBalance,
-            SpinResponse completedResponse
-    ) {}
+    private enum SettlementMode {
+        SPLIT_SPIN("spin", "spin", "-1", "-2"),
+        BET_WIN("bet", "win", "-bet", "-win"),
+        COMBINED_SPIN("spin", "spin", "-1", "-1");
+
+        private final String betGameType;
+        private final String winGameType;
+        private final String betSuffix;
+        private final String winSuffix;
+
+        SettlementMode(String betGameType, String winGameType, String betSuffix, String winSuffix) {
+            this.betGameType = betGameType;
+            this.winGameType = winGameType;
+            this.betSuffix = betSuffix;
+            this.winSuffix = winSuffix;
+        }
+
+        String betTranId(String gid, String roundId) {
+            return gid + "-" + roundId + betSuffix;
+        }
+
+        String winTranId(String gid, String roundId) {
+            return gid + "-" + roundId + winSuffix;
+        }
+
+        static SettlementMode fromConfig(String raw) {
+            String normalized = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
+                case "bet_win" -> BET_WIN;
+                case "spin", "combined_spin" -> COMBINED_SPIN;
+                default -> SPLIT_SPIN;
+            };
+        }
+    }
+
+    private record ValidatedBet(BetType betType, List<String> numbers, BigDecimal stake) {}
 }
