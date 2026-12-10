@@ -245,6 +245,14 @@ class RouletteApiTest {
             assertEquals(BigDecimal.ZERO.setScale(2), idleSpinState.activeSpin().totalStake());
             assertEquals(BigDecimal.ZERO.setScale(2), idleSpinState.activeSpin().totalPayout());
             assertNull(idleSpinState.mySpinResult());
+
+            // Verify bets are strictly blocked while wheel is SPINNING
+            assertThrows(IllegalStateException.class, () -> gameService.placeRoundBet(new SpinRequest(
+                    "vip_player",
+                    "blocked-seed",
+                    List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00"))),
+                    null, null, null, null, null, null, null, null, "blocked-sess"
+            ), "blocked-" + java.util.UUID.randomUUID()));
         } finally {
             adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
                     false,

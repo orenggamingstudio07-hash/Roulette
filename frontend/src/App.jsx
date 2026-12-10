@@ -152,8 +152,8 @@ export default function App() {
   const savedInitial = useMemo(() => readSavedSession(), []);
   const [username, setUsername] = useState(
     launchSession.username ||
-      launchSession.userId ||
-      (isOperatorSession ? 'player' : savedInitial?.username || 'vip_player')
+    launchSession.userId ||
+    (isOperatorSession ? 'player' : savedInitial?.username || 'vip_player')
   );
   const [player, setPlayer] = useState(null);
   const [walletReady, setWalletReady] = useState(false);
@@ -214,7 +214,8 @@ export default function App() {
 
   const roundPhase = gameState?.roundPhase || 'BETTING';
   const countdownSec = Math.max(0, Math.ceil(Number(displayRemainingMs ?? 0) / 1000));
-  const bettingOpen = roundPhase === 'BETTING' && !spinning && walletReady && !sessionExpired;
+  const bettingOpen =
+    roundPhase === 'BETTING' && !spinning && !bettingSubmitting && walletReady && !sessionExpired;
   const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
 
   // Persist active bets, user & last spin bets across refreshes (standalone mode only)
@@ -312,20 +313,20 @@ export default function App() {
             const myRes = state.mySpinResult;
             const syncedSpin = myRes
               ? {
-                  ...state.activeSpin,
-                  totalStake: myRes.totalStake,
-                  totalPayout: myRes.totalPayout,
-                  netProfit: myRes.netProfit,
-                  updatedBalance: myRes.updatedBalance,
-                  betResults: myRes.betResults,
-                }
+                ...state.activeSpin,
+                totalStake: myRes.totalStake,
+                totalPayout: myRes.totalPayout,
+                netProfit: myRes.netProfit,
+                updatedBalance: myRes.updatedBalance,
+                betResults: myRes.betResults,
+              }
               : {
-                  ...state.activeSpin,
-                  totalStake: 0,
-                  totalPayout: 0,
-                  netProfit: 0,
-                  betResults: [],
-                };
+                ...state.activeSpin,
+                totalStake: 0,
+                totalPayout: 0,
+                netProfit: 0,
+                betResults: [],
+              };
 
             const hadLocked = Object.keys(lockedBetsMapRef.current).length > 0;
             const hadDraft = Object.keys(betsMapRef.current).length > 0;
@@ -350,6 +351,8 @@ export default function App() {
             lastCompletedRoundRef.current !== state.activeSpin.roundNumber
           ) {
             lastCompletedRoundRef.current = state.activeSpin.roundNumber;
+            setBetsMap({});
+            setBetStack([]);
             setRevealedPocket(state.activeSpin.winningPocket);
           }
         }
@@ -859,22 +862,22 @@ export default function App() {
 
         {/* TOP-LEFT CASINO LOGO matching reference image */}
         <div className="pointer-events-none absolute top-2.5 left-3 sm:left-6 z-30 flex flex-col items-start select-none">
-          <div className="flex items-center gap-1.5 ml-1 sm:ml-2 mb-0.5">
-            <span className="h-[1.5px] w-4 sm:w-6 bg-gradient-to-r from-transparent via-[#e9c46a] to-[#fff2b2]" />
-            <span className="text-[10px] sm:text-xs text-[#f8d778] leading-none -ml-2">▸</span>
-            <span className="font-casino font-bold italic text-sm sm:text-xl tracking-wide text-[#fffaf0] drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] leading-none">
+          <div className="flex items-center gap-1 ml-0.5 sm:ml-1 mb-0.5">
+            <span className="h-[1px] w-3 sm:w-4 bg-gradient-to-r from-transparent via-[#e9c46a] to-[#fff2b2]" />
+            <span className="text-[8px] sm:text-[10px] text-[#f8d778] leading-none -ml-1.5">▸</span>
+            <span className="font-casino font-bold italic text-[11px] sm:text-sm tracking-wide text-[#fffaf0] drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] leading-none">
               American
             </span>
-            <span className="h-[1.5px] w-6 sm:w-10 bg-gradient-to-r from-[#fff2b2] via-[#e9c46a] to-transparent ml-0.5" />
+            <span className="h-[1px] w-4 sm:w-6 bg-gradient-to-r from-[#fff2b2] via-[#e9c46a] to-transparent ml-0.5" />
           </div>
-          <div className="flex items-center font-display font-extrabold text-xl sm:text-[32px] tracking-[0.04em] leading-none drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]">
+          <div className="flex items-center font-display font-extrabold text-base sm:text-[21px] tracking-[0.04em] leading-none drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]">
             <span className="bg-gradient-to-b from-[#fff7d6] via-[#e6bd62] to-[#9b6a1c] bg-clip-text text-transparent">
               R
             </span>
             {/* Miniature Roulette Wheel replacing 'O' */}
             <svg
               viewBox="0 0 40 40"
-              className="w-5 h-5 sm:w-8 sm:h-8 mx-[1px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
+              className="w-4 h-4 sm:w-[22px] sm:h-[22px] mx-[1px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
               aria-hidden="true"
             >
               <circle cx="20" cy="20" r="18.5" fill="#18120c" stroke="#e5bd60" strokeWidth="2.4" />
@@ -918,13 +921,12 @@ export default function App() {
 
           return (
             <div
-              className={`pointer-events-none absolute top-14 sm:top-[76px] left-3 sm:left-6 z-30 flex items-center gap-2.5 sm:gap-3 rounded-2xl border backdrop-blur-md px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.8)] ${
-                urgent
+              className={`pointer-events-none absolute top-11 sm:top-14 left-3 sm:left-6 z-30 flex items-center gap-2.5 sm:gap-3 rounded-2xl border backdrop-blur-md px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.8)] ${urgent
                   ? 'border-rose-400/70 bg-rose-950/75'
                   : roundPhase === 'BETTING'
                     ? 'border-[#cfa854]/60 bg-black/70'
                     : 'border-amber-400/60 bg-black/75'
-              }`}
+                }`}
             >
               <div className="relative w-11 h-11 sm:w-[54px] sm:h-[54px] shrink-0 flex items-center justify-center">
                 <svg viewBox="0 0 52 52" className="w-full h-full -rotate-90">
@@ -950,13 +952,12 @@ export default function App() {
                   />
                 </svg>
                 <span
-                  className={`absolute font-mono-num font-extrabold text-sm sm:text-base leading-none ${
-                    urgent
+                  className={`absolute font-mono-num font-extrabold text-sm sm:text-base leading-none ${urgent
                       ? 'text-rose-200 animate-pulse'
                       : roundPhase === 'BETTING'
                         ? 'text-white'
                         : 'text-amber-300'
-                  }`}
+                    }`}
                 >
                   {countdownSec}s
                 </span>
@@ -969,13 +970,12 @@ export default function App() {
                   </span>
                 </div>
                 <p
-                  className={`text-[11px] sm:text-xs font-extrabold tracking-wider uppercase leading-tight mt-0.5 ${
-                    urgent
+                  className={`text-[11px] sm:text-xs font-extrabold tracking-wider uppercase leading-tight mt-0.5 ${urgent
                       ? 'text-rose-300'
                       : roundPhase === 'BETTING'
                         ? 'text-emerald-300'
                         : 'text-amber-300'
-                  }`}
+                    }`}
                 >
                   {roundPhase === 'BETTING'
                     ? urgent
@@ -987,22 +987,15 @@ export default function App() {
                 </p>
                 <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                   <div
-                    className={`h-full rounded-full transition-all duration-200 ${
-                      urgent
+                    className={`h-full rounded-full transition-all duration-200 ${urgent
                         ? 'bg-rose-500'
                         : roundPhase === 'BETTING'
                           ? 'bg-emerald-400'
                           : 'bg-amber-400'
-                    }`}
+                      }`}
                     style={{ width: `${Math.round(pct * 100)}%` }}
                   />
                 </div>
-                {(Number(gameState?.currentRoundPoolTotal ?? 0) > 0 || lockedStake > 0) && (
-                  <p className="mt-1 font-mono-num text-[9px] sm:text-[10px] text-slate-200 leading-none">
-                    Pool {currencySymbol}{formatMoney(gameState?.currentRoundPoolTotal ?? 0)}
-                    {gameState?.currentRoundPlayerCount ? ` · ${gameState.currentRoundPlayerCount}P` : ''}
-                  </p>
-                )}
               </div>
             </div>
           );
@@ -1016,32 +1009,6 @@ export default function App() {
                 <span>{launchSession.username}</span>
               </div>
             )}
-            <div
-              className={`flex items-center gap-2 rounded-full border backdrop-blur-md px-3 py-1 shadow-lg ${
-                roundPhase === 'BETTING'
-                  ? countdownSec <= 4
-                    ? 'border-amber-400/75 bg-amber-950/75 text-amber-200 animate-pulse'
-                    : 'border-emerald-400/55 bg-emerald-950/65 text-emerald-200'
-                  : 'border-rose-400/60 bg-rose-950/70 text-rose-200'
-              }`}
-            >
-              <span className="font-mono-num text-[10px] sm:text-[11px] font-bold uppercase tracking-wider">
-                R#{gameState?.currentRoundNumber ?? 1}
-              </span>
-              <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider">
-                {roundPhase === 'BETTING'
-                  ? `BETS ${countdownSec}s`
-                  : roundPhase === 'SPINNING'
-                    ? 'SPINNING'
-                    : 'RESULT'}
-              </span>
-              {Number(gameState?.currentRoundPoolTotal ?? 0) > 0 && (
-                <span className="hidden md:inline font-mono-num text-[10px] text-amber-200/90 border-l border-white/20 pl-2">
-                  POOL {currencySymbol}{formatMoney(gameState.currentRoundPoolTotal)}
-                  {gameState?.currentRoundPlayerCount ? ` (${gameState.currentRoundPlayerCount}P)` : ''}
-                </span>
-              )}
-            </div>
             <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-black/60 backdrop-blur-md px-3 py-1 shadow-lg">
               <span className="hidden xs:inline sm:inline text-[10px] sm:text-[11px] font-semibold tracking-[0.14em] uppercase text-slate-200">
                 American Roulette
@@ -1222,7 +1189,17 @@ export default function App() {
         </div>
 
         {/* CENTER 3D PERSPECTIVE BETTING FELT */}
-        <div className="flex-1 min-h-0 flex items-center justify-center w-full max-w-[1320px] mx-auto">
+        <div className="relative flex-1 min-h-0 flex items-center justify-center w-full max-w-[1320px] mx-auto">
+          {(spinning || roundPhase !== 'BETTING') && (
+            <div className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border border-amber-400/55 bg-black/80 backdrop-blur-md px-3.5 py-1 text-[10px] sm:text-xs font-bold tracking-wider uppercase text-amber-200 shadow-lg">
+              <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+              <span>
+                {roundPhase === 'SPINNING' || spinning
+                  ? 'No More Bets · Wheel Spinning'
+                  : 'Round Settling · Next 15s Round Opening'}
+              </span>
+            </div>
+          )}
           <BettingTable
             betsMap={displayBetsMap}
             onPlaceBet={handlePlaceBet}
@@ -1363,13 +1340,12 @@ export default function App() {
                       : `Place chips on the table (${countdownSec}s left)`
             }
             aria-label="Lock Bet for Shared Round"
-            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
-              spinning || roundPhase !== 'BETTING' || bettingSubmitting
+            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${spinning || roundPhase !== 'BETTING' || bettingSubmitting
                 ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
                 : totalStake === 0
                   ? 'border-white/25 bg-[#161c18] text-slate-300 opacity-85'
                   : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
-            }`}
+              }`}
           >
             {spinning || bettingSubmitting ? (
               <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
@@ -1388,13 +1364,12 @@ export default function App() {
               </span>
             )}
             <span
-              className={`font-display md:font-sans text-[8px] sm:text-[9px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${
-                spinning || roundPhase !== 'BETTING'
+              className={`font-display md:font-sans text-[8px] sm:text-[9px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${spinning || roundPhase !== 'BETTING'
                   ? 'text-[#fde68a]'
                   : totalStake === 0
                     ? 'text-emerald-300'
                     : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
-              }`}
+                }`}
             >
               {spinning || roundPhase !== 'BETTING'
                 ? 'LIVE'
@@ -1455,7 +1430,7 @@ export default function App() {
         {activeDrawer === 'racetrack' && (
           <div className="absolute bottom-20 left-4 z-40 w-[350px] max-w-[92vw]">
             <Suspense fallback={null}>
-              <RacetrackPanel onPlaceQuickBets={handlePlaceQuickBets} disabled={spinning} />
+              <RacetrackPanel onPlaceQuickBets={handlePlaceQuickBets} disabled={!bettingOpen} />
             </Suspense>
           </div>
         )}
@@ -1478,12 +1453,12 @@ export default function App() {
               <button
                 key={preset.name}
                 type="button"
-                disabled={spinning}
+                disabled={!bettingOpen}
                 onClick={() => {
                   handlePlaceQuickBets(preset.bets);
                   setActiveDrawer(null);
                 }}
-                className="w-full text-left rounded-xl border border-white/10 bg-white/5 hover:bg-emerald-700/35 px-3 py-2 text-xs font-medium text-slate-100 transition cursor-pointer"
+                className="w-full text-left rounded-xl border border-white/10 bg-white/5 hover:bg-emerald-700/35 disabled:opacity-45 px-3 py-2 text-xs font-medium text-slate-100 transition cursor-pointer"
               >
                 {preset.name}
               </button>

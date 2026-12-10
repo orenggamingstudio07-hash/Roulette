@@ -312,6 +312,10 @@ public class GameService {
                         .map(Player::getBalance)
                         .orElse(BigDecimal.ZERO);
                 BigDecimal playerTotalStake = sumPlayerStakeInRound(existing.getRoundNumber(), normalizedUser);
+                TableConfig replayCfg = getOrCreateConfig();
+                long replayRem = replayCfg.getBettingStartedAt() == null
+                        ? 0L
+                        : Math.max(0L, BETTING_MS - Duration.between(replayCfg.getBettingStartedAt(), Instant.now()).toMillis());
                 return new PlaceRoundBetResponse(
                         existing.getRoundNumber(),
                         existing.getId(),
@@ -319,7 +323,7 @@ public class GameService {
                         existing.getTotalStake(),
                         playerTotalStake,
                         currentBalance,
-                        Math.max(0L, BETTING_MS - Duration.between(getOrCreateConfig().getBettingStartedAt(), Instant.now()).toMillis())
+                        replayRem
                 );
             }
         }
@@ -331,8 +335,9 @@ public class GameService {
         List<ValidatedBet> validatedBets;
         BigDecimal totalStake;
 
+        advanceOrResolveTableRound(false);
+
         synchronized (tableRoundLock) {
-            advanceOrResolveTableRound(false);
             config = getOrCreateConfigForUpdate();
             if (!config.isTableOpen()) {
                 throw new IllegalStateException("Table is currently closed for maintenance by Admin");

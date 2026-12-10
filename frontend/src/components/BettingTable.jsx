@@ -73,7 +73,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
       )}
 
       {/* 3D Perspective Felt Grid Wrapper */}
-      <div className="felt-table-perspective px-0.5 sm:px-2">
+      <div className={`felt-table-perspective px-0.5 sm:px-2 transition-opacity duration-200 ${disabled ? 'pointer-events-none opacity-80' : ''}`}>
         <div className="relative p-[2px] sm:p-[3px] shadow-[0_18px_36px_rgba(0,0,0,0.55)]">
           {/* Main Inner Matrix: [Pointed 00/0 Cap] + [3x12 Grid] + [2:1 Column Bets] */}
           <div className="grid grid-cols-[36px_1fr_34px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[90px_1fr_76px]">
