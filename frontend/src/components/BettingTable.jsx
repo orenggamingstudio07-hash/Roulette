@@ -19,19 +19,19 @@ export function ChipToken({ amount, size = 'sm' }) {
   const label =
     amount >= 1000 ? `${(amount / 1000).toFixed(amount % 1000 === 0 ? 0 : 1)}K` : amount;
   const spec = getChipPalette(amount);
-  const dim = size === 'sm' ? 'w-[22px] h-[22px] text-[8.5px]' : 'w-7 h-7 text-[10px]';
+  const dim = size === 'sm' ? 'w-[22px] h-[22px] sm:w-[25px] sm:h-[25px] text-[8.5px] sm:text-[9.5px]' : 'w-7 h-7 text-[10px]';
 
   return (
     <span
-      className={`pointer-events-none z-30 inline-flex items-center justify-center rounded-full font-mono-num font-extrabold shadow-[0_3px_7px_rgba(0,0,0,0.85)] ${dim}`}
+      className={`pointer-events-none z-30 relative inline-flex items-center justify-center rounded-full font-mono-num font-extrabold ${dim}`}
       style={{
-        backgroundColor: spec.bg,
+        background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.28), transparent 48%), ${spec.bg}`,
         border: `2.5px dashed ${spec.rim}`,
-        boxShadow: `inset 0 0 0 2px ${spec.inner}, 0 3px 7px rgba(0,0,0,0.85)`,
+        boxShadow: `inset 0 0 0 2px ${spec.inner}, inset 0 2px 3px rgba(255,255,255,0.28), 0 4px 8px rgba(0,0,0,0.88)`,
         color: spec.text,
       }}
     >
-      {label}
+      <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">{label}</span>
     </span>
   );
 }
@@ -41,6 +41,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
   const [hoverLabel, setHoverLabel] = useState('');
 
   const setHover = (numbers, label) => {
+    if (disabled) return;
     setHoveredNumbers(new Set(numbers.map(String)));
     setHoverLabel(label);
   };
@@ -64,40 +65,49 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
   const isWinner = (numStr) => winningPocket === numStr;
 
   return (
-    <div className="relative w-full max-w-[min(1220px,98vw)] sm:max-w-[min(1220px,86vw)] mx-auto select-none">
+    <div className="relative w-full max-w-[min(1200px,98vw)] sm:max-w-[min(1200px,86vw)] mx-auto select-none">
       {/* Hover Tooltip Pill */}
-      {hoverLabel && (
-        <div className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border border-amber-400/50 bg-black/85 px-3 py-0.5 text-[11px] font-mono-num text-amber-200 shadow-lg">
+      {hoverLabel && !disabled && (
+        <div className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border border-[#e3be69]/60 bg-black/90 px-3.5 py-0.5 text-[11px] font-mono-num text-[#fde68a] shadow-xl">
           {hoverLabel}
         </div>
       )}
 
       {/* 3D Perspective Felt Grid Wrapper */}
       <div className={`felt-table-perspective px-0.5 sm:px-2 transition-opacity duration-200 ${disabled ? 'pointer-events-none opacity-80' : ''}`}>
-        <div className="relative p-[2px] sm:p-[3px] shadow-[0_18px_36px_rgba(0,0,0,0.55)]">
+        <div className="casino-mat-frame relative rounded-2xl border border-[#cfa854]/40 p-1.5 sm:p-2.5">
+          {/* Inner hairline gold border */}
+          <div className="pointer-events-none absolute inset-[4px] sm:inset-[6px] rounded-xl border border-[#e6c46e]/25" />
+
           {/* Main Inner Matrix: [Pointed 00/0 Cap] + [3x12 Grid] + [2:1 Column Bets] */}
-          <div className="grid grid-cols-[36px_1fr_34px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[90px_1fr_76px]">
+          <div className="relative grid grid-cols-[36px_1fr_36px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[88px_1fr_76px]">
             {/* LEFT POINTED CAP: American 00 / 0 */}
             <div className="relative grid grid-rows-2">
-              {/* Crisp metallic gold pointed outline matching reference layout */}
               <svg
                 viewBox="0 0 100 150"
                 preserveAspectRatio="none"
                 className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible"
               >
+                <defs>
+                  <linearGradient id="zeroCapGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#166534" stopOpacity="0.95" />
+                    <stop offset="55%" stopColor="#0f4c24" stopOpacity="0.96" />
+                    <stop offset="100%" stopColor="#082e14" stopOpacity="0.98" />
+                  </linearGradient>
+                </defs>
                 <polygon
-                  points="30,0 100,0 100,150 30,150 2,75"
-                  fill="rgba(10, 56, 22, 0.55)"
-                  stroke="#cfa854"
-                  strokeWidth="2.2"
+                  points="28,0 100,0 100,150 28,150 2,75"
+                  fill="url(#zeroCapGrad)"
+                  stroke="#d9b45a"
+                  strokeWidth="2.4"
                 />
                 <line
                   x1="2"
                   y1="75"
                   x2="100"
                   y2="75"
-                  stroke="#cfa854"
-                  strokeWidth="1.8"
+                  stroke="#d9b45a"
+                  strokeWidth="2"
                 />
               </svg>
 
@@ -116,25 +126,28 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                       idx === 0 ? 'pt-1' : 'pb-1'
                     } ${
                       winner
-                        ? 'bg-amber-400/25 shadow-[inset_0_0_18px_rgba(251,191,36,0.75)]'
+                        ? 'bg-amber-400/30 shadow-[inset_0_0_20px_rgba(251,191,36,0.9)]'
                         : highlighted
-                        ? 'bg-amber-400/15'
+                        ? 'bg-amber-300/20'
                         : 'hover:bg-white/10'
                     }`}
                     style={{
                       clipPath:
                         idx === 0
-                          ? 'polygon(30% 0%, 100% 0%, 100% 100%, 2% 100%)'
-                          : 'polygon(2% 0%, 100% 0%, 100% 100%, 30% 100%)',
+                          ? 'polygon(28% 0%, 100% 0%, 100% 100%, 2% 100%)'
+                          : 'polygon(2% 0%, 100% 0%, 100% 100%, 28% 100%)',
                     }}
                   >
                     <span
-                      className={`drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] transition ${
-                        stake > 0 ? 'opacity-25' : ''
+                      className={`drop-shadow-[0_2px_3px_rgba(0,0,0,0.9)] transition ${
+                        stake > 0 ? 'opacity-20' : ''
                       }`}
                     >
                       {zeroPocket}
                     </span>
+                    {winner && stake === 0 && (
+                      <span className="pointer-events-none absolute top-1 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,1)] ring-2 ring-amber-100/80" />
+                    )}
                     {stake > 0 && (
                       <div className="absolute inset-0 flex items-center justify-center pl-2">
                         <ChipToken amount={stake} />
@@ -174,7 +187,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
             </div>
 
             {/* CENTER 3x12 NUMBER GRID */}
-            <div className="relative grid grid-cols-12 grid-rows-3 border-t border-l border-[#cfa854]/85">
+            <div className="relative grid grid-cols-12 grid-rows-3 border-t-[1.5px] border-l-[1.5px] border-[#d9b45a]">
               {ROWS.map((row, rIdx) =>
                 row.map((num, cIdx) => {
                   const numStr = String(num);
@@ -200,25 +213,29 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                         onClick={() => place('STRAIGHT', [numStr])}
                         onMouseEnter={() => setHover([numStr], `Straight Up ${numStr} (35:1)`)}
                         onMouseLeave={clearHover}
-                        className={`relative w-full h-[clamp(34px,6.2dvh,56px)] border-r border-b border-[#cfa854]/85 flex items-center justify-center transition cursor-pointer ${
+                        className={`relative w-full h-[clamp(34px,6.2dvh,56px)] border-r-[1.5px] border-b-[1.5px] border-[#d9b45a] flex items-center justify-center transition cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.16),inset_0_-3px_6px_rgba(0,0,0,0.55)] ${
                           color === 'RED'
-                            ? 'bg-gradient-to-b from-[#bd201d] to-[#9b1815] hover:from-[#d42723] hover:to-[#b01c19]'
-                            : 'bg-gradient-to-b from-[#17191d] to-[#0e1013] hover:from-[#262a31] hover:to-[#181b20]'
+                            ? 'bg-gradient-to-b from-[#c82320] via-[#a71916] to-[#7d110e] hover:from-[#da2a26] hover:to-[#991713]'
+                            : 'bg-gradient-to-b from-[#232730] via-[#15181f] to-[#0a0c10] hover:from-[#303542] hover:to-[#13161c]'
                         } ${
                           winner
-                            ? 'z-20 ring-2 ring-[#fbbf24] shadow-[0_0_20px_rgba(245,158,11,0.95),inset_0_0_14px_rgba(251,191,36,0.55)] winning-pulse'
+                            ? 'z-20 ring-2 ring-[#fde047] winning-pulse'
                             : highlighted
-                            ? 'z-10 ring-1 ring-amber-300 shadow-[inset_0_0_12px_rgba(251,191,36,0.55)]'
+                            ? 'z-10 ring-1 ring-amber-300 shadow-[inset_0_0_14px_rgba(251,191,36,0.55)]'
                             : ''
                         }`}
                       >
                         <span
-                          className={`font-casino italic font-bold text-sm sm:text-xl lg:text-[25px] text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] transition ${
+                          className={`font-casino italic font-bold text-sm sm:text-xl lg:text-[24px] text-white drop-shadow-[0_2px_3px_rgba(0,0,0,0.9)] transition ${
                             straightStake > 0 ? 'opacity-20' : ''
                           }`}
                         >
                           {num}
                         </span>
+
+                        {winner && straightStake === 0 && (
+                          <span className="pointer-events-none absolute top-1 right-1 h-2.5 w-2.5 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,1)] ring-2 ring-white/80" />
+                        )}
 
                         {straightStake > 0 && (
                           <div className="absolute inset-0 flex items-center justify-center">
@@ -317,7 +334,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
             </div>
 
             {/* RIGHT 2:1 COLUMN BETS */}
-            <div className="grid grid-rows-3 border-t border-[#cfa854]/85">
+            <div className="grid grid-rows-3 border-t-[1.5px] border-[#d9b45a]">
               {[
                 { kind: 'COL_3', desc: 'Top Column (2:1)' },
                 { kind: 'COL_2', desc: 'Middle Column (2:1)' },
@@ -332,7 +349,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                     onClick={() => place('COLUMN', nums)}
                     onMouseEnter={() => setHover(nums, col.desc)}
                     onMouseLeave={clearHover}
-                    className="relative border-r border-b border-[#cfa854]/85 bg-[#0a3816]/55 hover:bg-white/10 font-casino italic font-bold text-xs sm:text-base lg:text-lg text-white flex items-center justify-center transition cursor-pointer"
+                    className="relative border-r-[1.5px] border-b-[1.5px] border-[#d9b45a] bg-gradient-to-b from-[#135327]/90 to-[#0a3316]/95 hover:from-[#1b6e35]/90 hover:to-[#0f4820] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] font-casino italic font-bold text-xs sm:text-base lg:text-lg text-[#fef3c7] flex items-center justify-center transition cursor-pointer"
                   >
                     <span className={stake > 0 ? 'opacity-25' : ''}>2:1</span>
                     {stake > 0 && (
@@ -347,13 +364,13 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
           </div>
 
           {/* ROW 4: DOZENS (1st - 12, 2nd - 12, 3rd - 12) */}
-          <div className="grid grid-cols-[36px_1fr_34px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[90px_1fr_76px]">
+          <div className="relative grid grid-cols-[36px_1fr_36px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[88px_1fr_76px]">
             <div />
-            <div className="grid grid-cols-3 border-l border-[#cfa854]/85">
+            <div className="grid grid-cols-3 border-l-[1.5px] border-[#d9b45a]">
               {[
-                { kind: 'DOZEN_1', label: '1st - 12', desc: '1st Dozen 1-12 (2:1)' },
-                { kind: 'DOZEN_2', label: '2nd - 12', desc: '2nd Dozen 13-24 (2:1)' },
-                { kind: 'DOZEN_3', label: '3rd - 12', desc: '3rd Dozen 25-36 (2:1)' },
+                { kind: 'DOZEN_1', label: '1st 12', desc: '1st Dozen 1-12 (2:1)' },
+                { kind: 'DOZEN_2', label: '2nd 12', desc: '2nd Dozen 13-24 (2:1)' },
+                { kind: 'DOZEN_3', label: '3rd 12', desc: '3rd Dozen 25-36 (2:1)' },
               ].map((d) => {
                 const nums = buildOutsideNumbers(d.kind);
                 const stake = getStake('DOZEN', nums);
@@ -364,7 +381,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                     onClick={() => place('DOZEN', nums)}
                     onMouseEnter={() => setHover(nums, d.desc)}
                     onMouseLeave={clearHover}
-                    className="relative h-[clamp(28px,5.0dvh,44px)] border-r border-b border-[#cfa854]/85 bg-[#0a3816]/55 hover:bg-white/10 font-casino font-semibold text-xs sm:text-sm lg:text-[17px] tracking-wide text-white flex items-center justify-center transition cursor-pointer"
+                    className="relative h-[clamp(28px,5.0dvh,42px)] border-r-[1.5px] border-b-[1.5px] border-[#d9b45a] bg-gradient-to-b from-[#135327]/90 to-[#0a3316]/95 hover:from-[#1b6e35]/90 hover:to-[#0f4820] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] font-casino font-semibold text-xs sm:text-sm lg:text-[17px] tracking-wide text-[#fffbeb] flex items-center justify-center transition cursor-pointer"
                   >
                     <span className={stake > 0 ? 'opacity-25' : ''}>{d.label}</span>
                     {stake > 0 && (
@@ -380,9 +397,9 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
           </div>
 
           {/* ROW 5: OUTSIDE EVEN-MONEY BETS */}
-          <div className="grid grid-cols-[36px_1fr_34px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[90px_1fr_76px]">
+          <div className="relative grid grid-cols-[36px_1fr_36px] sm:grid-cols-[74px_1fr_64px] lg:grid-cols-[88px_1fr_76px]">
             <div />
-            <div className="grid grid-cols-6 border-l border-[#cfa854]/85">
+            <div className="grid grid-cols-6 border-l-[1.5px] border-[#d9b45a]">
               {[
                 { type: 'LOW', kind: 'LOW', label: '1 - 18', desc: 'Low 1-18 (1:1)', style: '' },
                 { type: 'EVEN', kind: 'EVEN', label: 'EVEN', desc: 'Even (1:1)', style: '' },
@@ -400,7 +417,7 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                     onClick={() => place(b.type, nums)}
                     onMouseEnter={() => setHover(nums, b.desc)}
                     onMouseLeave={clearHover}
-                    className="relative h-[clamp(28px,5.0dvh,44px)] border-r border-b border-[#cfa854]/85 bg-[#0a3816]/55 hover:bg-white/10 font-casino font-semibold text-[11px] sm:text-sm lg:text-[16px] tracking-wider text-white uppercase flex items-center justify-center transition cursor-pointer"
+                    className="relative h-[clamp(28px,5.0dvh,42px)] border-r-[1.5px] border-b-[1.5px] border-[#d9b45a] bg-gradient-to-b from-[#135327]/90 to-[#0a3316]/95 hover:from-[#1b6e35]/90 hover:to-[#0f4820] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] font-casino font-semibold text-[11px] sm:text-sm lg:text-[15px] tracking-wider text-[#fffbeb] uppercase flex items-center justify-center transition cursor-pointer"
                   >
                     {b.style === 'diamond-red' ? (
                       <div
@@ -408,12 +425,12 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                           stake > 0 ? 'opacity-30' : ''
                         }`}
                       >
-                        <svg viewBox="0 0 100 44" className="w-full h-full max-w-[96px] drop-shadow">
+                        <svg viewBox="0 0 100 44" className="w-full h-full max-w-[92px] drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
                           <polygon
                             points="50,3 95,22 50,41 5,22"
-                            fill="#b91c1c"
-                            stroke="rgba(255,255,255,0.8)"
-                            strokeWidth="2"
+                            fill="#c82320"
+                            stroke="#e5c16c"
+                            strokeWidth="2.2"
                           />
                         </svg>
                       </div>
@@ -423,12 +440,12 @@ export default function BettingTable({ betsMap, onPlaceBet, winningPocket, disab
                           stake > 0 ? 'opacity-30' : ''
                         }`}
                       >
-                        <svg viewBox="0 0 100 44" className="w-full h-full max-w-[96px] drop-shadow">
+                        <svg viewBox="0 0 100 44" className="w-full h-full max-w-[92px] drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
                           <polygon
                             points="50,3 95,22 50,41 5,22"
-                            fill="#111317"
-                            stroke="rgba(255,255,255,0.8)"
-                            strokeWidth="2"
+                            fill="#111419"
+                            stroke="#e5c16c"
+                            strokeWidth="2.2"
                           />
                         </svg>
                       </div>

@@ -1160,32 +1160,35 @@ export default function App() {
           </span>
         </div>
 
-        {/* Desktop/Tablet Floating Left Limits & Balance (matching reference image) */}
-        <div className="hidden md:grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 md:absolute md:left-5 md:bottom-[64px] z-20 pointer-events-none text-[11px] leading-snug tracking-wide">
-          <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MIN</span>
-          <span className="font-mono-num font-semibold text-white/95">
-            {currencySymbol}{formatMoney(minDisplay)}
-          </span>
-
-          <span className="text-[10px] uppercase text-[#d4b064] font-semibold">MAX</span>
-          <span className="font-mono-num font-semibold text-white/95">
-            {currencySymbol}{formatMoney(maxDisplay)}
-          </span>
-
-          <span className="text-[10px] uppercase text-[#d4b064] font-semibold self-baseline mt-0.5">BALANCE</span>
-          <span className="font-mono-num font-bold text-sm text-[#fff3c4] self-baseline mt-0.5">
-            {currencySymbol}{formatMoney(player?.balance)}
+        {/* Desktop/Tablet Framed Gold/Glass Balance & Limits Plaque */}
+        <div className="hidden md:flex flex-col gap-1 md:absolute md:left-5 md:bottom-[68px] z-20 pointer-events-none rounded-xl border border-[#cfa854]/45 bg-black/55 backdrop-blur-md px-3.5 py-2 shadow-[0_10px_26px_rgba(0,0,0,0.65)]">
+          <div className="flex items-center gap-3 text-[10px] font-mono-num text-slate-300">
+            <span>
+              <span className="text-[#d4b064] font-semibold mr-1">MIN</span>
+              {currencySymbol}{formatMoney(minDisplay)}
+            </span>
+            <span className="text-white/20">•</span>
+            <span>
+              <span className="text-[#d4b064] font-semibold mr-1">MAX</span>
+              {currencySymbol}{formatMoney(maxDisplay)}
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2 border-t border-white/10 pt-1">
+            <span className="text-[10px] uppercase tracking-wider text-[#d4b064] font-semibold">BALANCE</span>
+            <span className="font-mono-num font-bold text-sm text-[#fff3c4]">
+              {currencySymbol}{formatMoney(player?.balance)}
+            </span>
             {lockedStake > 0 ? (
-              <span className="ml-2 text-[11px] font-semibold text-emerald-300">
+              <span className="text-[10px] font-mono-num font-semibold text-emerald-300">
                 (LOCKED {currencySymbol}{formatMoney(lockedStake)})
               </span>
             ) : null}
             {totalStake > 0 ? (
-              <span className="ml-2 text-[11px] font-semibold text-amber-300">
+              <span className="text-[10px] font-mono-num font-semibold text-amber-300">
                 ({lockedStake > 0 ? '+' : ''}DRAFT {currencySymbol}{formatMoney(totalStake)})
               </span>
             ) : null}
-          </span>
+          </div>
         </div>
 
         {/* CENTER 3D PERSPECTIVE BETTING FELT */}
@@ -1265,56 +1268,58 @@ export default function App() {
             ))}
           </div>
 
-          {/* CENTER: Realistic Chip Rack Carousel */}
-          <div className="order-1 md:order-2 w-full md:w-auto flex items-center justify-center gap-1.5 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={() => setChipOffset((o) => Math.max(0, o - 1))}
-              disabled={chipOffset === 0}
-              aria-label="Previous chips"
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/60 bg-[#111513]/85 text-white hover:bg-[#1f2622] disabled:opacity-40 flex items-center justify-center transition cursor-pointer shadow-md"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
+          {/* CENTER: Realistic Chip Rack Carousel in Gold-Trimmed Tray */}
+          <div className="order-1 md:order-2 w-full md:w-auto flex items-center justify-center">
+            <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-[#cfa854]/45 bg-black/55 backdrop-blur-md px-2 py-1 shadow-[0_8px_22px_rgba(0,0,0,0.75)]">
+              <button
+                type="button"
+                onClick={() => setChipOffset((o) => Math.max(0, o - 1))}
+                disabled={chipOffset === 0}
+                aria-label="Previous chips"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/55 bg-[#121714] text-white hover:bg-[#1f2622] disabled:opacity-35 flex items-center justify-center transition cursor-pointer shadow-md"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
 
-            <div className="flex items-center gap-1.5 sm:gap-2.5">
-              {visibleChips.map((chip) => {
-                const active = selectedChip === chip.value;
-                return (
-                  <button
-                    key={chip.value}
-                    type="button"
-                    onClick={() => {
-                      casinoAudio.playChipClick();
-                      setSelectedChip(chip.value);
-                    }}
-                    title={`Select ${currencySymbol}${chip.label} chip`}
-                    className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${active
-                      ? 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-base scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.9)]'
-                      : 'w-9 h-9 sm:w-10 sm:h-10 text-[10px] sm:text-xs opacity-95 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
-                      }`}
-                    style={{
-                      backgroundColor: chip.bg,
-                      border: `3.5px dashed ${chip.rim}`,
-                      boxShadow: `inset 0 0 0 2.5px ${chip.inner}, 0 5px 12px rgba(0,0,0,0.8)`,
-                      color: chip.text,
-                    }}
-                  >
-                    <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">{chip.label}</span>
-                  </button>
-                );
-              })}
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {visibleChips.map((chip) => {
+                  const active = selectedChip === chip.value;
+                  return (
+                    <button
+                      key={chip.value}
+                      type="button"
+                      onClick={() => {
+                        casinoAudio.playChipClick();
+                        setSelectedChip(chip.value);
+                      }}
+                      title={`Select ${currencySymbol}${chip.label} chip`}
+                      className={`relative rounded-full font-mono-num font-extrabold flex items-center justify-center transition-all duration-200 cursor-pointer ${active
+                        ? 'w-10 h-10 sm:w-11 sm:h-11 text-xs sm:text-sm scale-105 ring-2 ring-[#fde68a] shadow-[0_6px_18px_rgba(0,0,0,0.95)]'
+                        : 'w-8 h-8 sm:w-9 sm:h-9 text-[10px] sm:text-xs opacity-90 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_4px_10px_rgba(0,0,0,0.75)]'
+                        }`}
+                      style={{
+                        background: `radial-gradient(circle at 30% 25%, rgba(255,255,255,0.28), transparent 45%), ${chip.bg}`,
+                        border: `3.5px dashed ${chip.rim}`,
+                        boxShadow: `inset 0 0 0 2.5px ${chip.inner}, 0 5px 12px rgba(0,0,0,0.85)`,
+                        color: chip.text,
+                      }}
+                    >
+                      <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">{chip.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setChipOffset((o) => Math.min(CHIPS.length - 5, o + 1))}
+                disabled={chipOffset >= CHIPS.length - 5}
+                aria-label="Next chips"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/55 bg-[#121714] text-white hover:bg-[#1f2622] disabled:opacity-35 flex items-center justify-center transition cursor-pointer shadow-md"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setChipOffset((o) => Math.min(CHIPS.length - 5, o + 1))}
-              disabled={chipOffset >= CHIPS.length - 5}
-              aria-label="Next chips"
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#cfa854]/60 bg-[#111513]/85 text-white hover:bg-[#1f2622] disabled:opacity-40 flex items-center justify-center transition cursor-pointer shadow-md"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
           </div>
 
           {/* LOCK BET / LIVE ROUND BUTTON */}
@@ -1334,17 +1339,19 @@ export default function App() {
                 : roundPhase !== 'BETTING' || spinning
                   ? 'Round in progress — wait for next 15s round'
                   : totalStake > 0
-                    ? `Lock bet (${currencySymbol}${formatMoney(totalStake)}) for Round #${gameState?.currentRoundNumber ?? 1}`
+                    ? `Place Bet (${currencySymbol}${formatMoney(totalStake)}) for Round #${gameState?.currentRoundNumber ?? 1}`
                     : lockedStake > 0
                       ? `Bet locked (${currencySymbol}${formatMoney(lockedStake)}) — waiting for ${countdownSec}s spin`
                       : `Place chips on the table (${countdownSec}s left)`
             }
             aria-label="Lock Bet for Shared Round"
-            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${spinning || roundPhase !== 'BETTING' || bettingSubmitting
-                ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
-                : totalStake === 0
-                  ? 'border-white/25 bg-[#161c18] text-slate-300 opacity-85'
-                  : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+            className={`order-3 md:order-4 relative w-[54px] h-[54px] sm:w-[58px] sm:h-[58px] -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-all cursor-pointer shrink-0 ${spinning || roundPhase !== 'BETTING' || bettingSubmitting
+                ? 'border-[#e6c46e]/65 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
+                : totalStake > 0
+                  ? 'border-[#86efac] ring-2 ring-emerald-400/40 bg-gradient-to-b from-[#34d027] via-[#1ea117] to-[#0f6b0c] shadow-[0_0_22px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+                  : lockedStake > 0
+                    ? 'border-[#34d399]/75 bg-gradient-to-b from-[#134e35] via-[#0c3524] to-[#071f15] shadow-[0_0_16px_rgba(16,185,129,0.4),inset_0_1px_3px_rgba(255,255,255,0.2)]'
+                    : 'border-[#cfa854]/65 bg-gradient-to-b from-[#232018] via-[#17150f] to-[#0e0c09] shadow-[0_6px_16px_rgba(0,0,0,0.75),inset_0_1px_2px_rgba(255,236,179,0.2)]'
               }`}
           >
             {spinning || bettingSubmitting ? (
@@ -1359,27 +1366,36 @@ export default function App() {
                 />
               </svg>
             ) : (
-              <span className="font-mono-num text-xs sm:text-sm font-extrabold leading-none">
+              <span
+                className={`font-mono-num text-xs sm:text-sm font-extrabold leading-none ${totalStake > 0
+                    ? 'text-white drop-shadow'
+                    : lockedStake > 0
+                      ? 'text-emerald-200'
+                      : 'text-[#fde68a]'
+                  }`}
+              >
                 {roundPhase === 'BETTING' ? `${countdownSec}s` : '•'}
               </span>
             )}
             <span
               className={`font-display md:font-sans text-[8px] sm:text-[9px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${spinning || roundPhase !== 'BETTING'
                   ? 'text-[#fde68a]'
-                  : totalStake === 0
-                    ? 'text-emerald-300'
-                    : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
+                  : totalStake > 0
+                    ? 'text-white drop-shadow'
+                    : lockedStake > 0
+                      ? 'text-emerald-300'
+                      : 'text-[#e5c16c]'
                 }`}
             >
               {spinning || roundPhase !== 'BETTING'
-                ? 'LIVE'
+                ? 'SPIN'
                 : bettingSubmitting
                   ? 'WAIT'
                   : totalStake > 0
-                    ? 'BET'
+                    ? 'PLACE'
                     : lockedStake > 0
                       ? 'LOCKED'
-                      : 'WAIT'}
+                      : 'OPEN'}
             </span>
           </button>
 
