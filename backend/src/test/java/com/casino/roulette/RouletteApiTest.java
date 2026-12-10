@@ -2,11 +2,14 @@ package com.casino.roulette;
 
 import com.casino.roulette.domain.BetType;
 import com.casino.roulette.domain.HouseProfitMode;
+import com.casino.roulette.domain.TableConfig;
 import com.casino.roulette.dto.AdminDtos.HouseProfitUpdateRequest;
 import com.casino.roulette.dto.GameDtos.BetRequest;
 import com.casino.roulette.dto.GameDtos.SpinRequest;
 import com.casino.roulette.dto.GameDtos.SpinResponse;
 import com.casino.roulette.dto.GameDtos.VerifyRequest;
+import com.casino.roulette.repository.SpinRoundRepository;
+import com.casino.roulette.repository.TableConfigRepository;
 import com.casino.roulette.service.AdminService;
 import com.casino.roulette.service.GameService;
 import org.junit.jupiter.api.Test;
@@ -31,6 +34,12 @@ class RouletteApiTest {
 
     @Autowired
     private AdminService adminService;
+
+    @Autowired
+    private TableConfigRepository tableConfigRepository;
+
+    @Autowired
+    private SpinRoundRepository spinRoundRepository;
 
     @Test
     void spinAndVerifyRoundEndToEnd() {
@@ -151,6 +160,89 @@ class RouletteApiTest {
                     HouseProfitMode.STANDARD_FAIR.getDefaultTargetProfitPercent(),
                     BigDecimal.ZERO
             ));
+        }
+    }
+
+    @Test
+    void sharedMultiplayerRoundPoolsAllPlayerBetsIntoOneOutcome() {
+        try {
+            // Ensure table is in a fresh 15s BETTING window before placing multiplayer bets
+            TableConfig tc = tableConfigRepository.findById(TableConfig.SINGLETON_ID).orElseThrow();
+            tc.setSpinStartedAt(null);
+            tc.setLastSpinRoundId(null);
+            tc.setBettingStartedAt(java.time.Instant.now());
+            tc.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1L);
+            tableConfigRepository.save(tc);
+
+            gameService.getOrCreatePlayer("vip_player");
+            gameService.getOrCreatePlayer("multi_player_two");
+
+            adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
+                    true,
+                    HouseProfitMode.PROFIT_GUARD,
+                    new BigDecimal("15.00"),
+                    new BigDecimal("50.00")
+            ));
+
+            String sess1 = "shared-s1-" + java.util.UUID.randomUUID();
+            String sess2 = "shared-s2-" + java.util.UUID.randomUUID();
+
+            var bet1 = gameService.placeRoundBet(new SpinRequest(
+                    "vip_player",
+                    "p1-seed",
+                    List.of(new BetRequest(BetType.RED, List.of("1", "3", "5", "7", "9", "12", "14", "16", "18", "19", "21", "23", "25", "27", "30", "32", "34", "36"), new BigDecimal("100.00"))),
+                    null, null, null, null, null, null, null, null, sess1
+            ), "m1-" + java.util.UUID.randomUUID());
+
+            var bet2 = gameService.placeRoundBet(new SpinRequest(
+                    "multi_player_two",
+                    "p2-seed",
+                    List.of(new BetRequest(BetType.STRAIGHT, List.of("17"), new BigDecimal("10.00"))),
+                    null, null, null, null, null, null, null, null, sess2
+            ), "m2-" + java.util.UUID.randomUUID());
+
+            assertEquals(bet1.roundNumber(), bet2.roundNumber());
+
+            var stateDuringBetting = gameService.getGameState("vip_player", null);
+            assertEquals("BETTING", stateDuringBetting.roundPhase());
+            assertEquals(bet1.roundNumber(), stateDuringBetting.currentRoundNumber());
+            assertTrue(stateDuringBetting.currentRoundPlayerCount() >= 2);
+            assertTrue(stateDuringBetting.currentRoundPoolTotal().compareTo(new BigDecimal("110.00")) >= 0);
+            assertEquals(new BigDecimal("100.00"), stateDuringBetting.myCurrentRoundStake());
+
+            assertTrue(gameService.resolveSharedRoundNow());
+
+            var state1 = gameService.getGameState("vip_player", null);
+            var state2 = gameService.getGameState("multi_player_two", null);
+            assertEquals("SPINNING", state1.roundPhase());
+            assertNotNull(state1.activeSpin());
+            assertEquals(bet1.roundNumber(), state1.activeSpin().roundNumber());
+            assertEquals(state1.activeSpin().winningPocket(), state2.activeSpin().winningPocket());
+            assertNotNull(state1.mySpinResult());
+            assertNotNull(state2.mySpinResult());
+            // With PROFIT_GUARD maxSpinPayoutLimit = 50.00, neither Red (200) nor 17 (360) should pay out
+            assertTrue(state1.activeSpin().totalPayout().compareTo(new BigDecimal("50.00")) <= 0);
+
+            var hist1 = gameService.getBetHistory("vip_player", null, sess1, 10);
+            assertEquals(1, hist1.size());
+            assertEquals(bet1.roundNumber(), hist1.get(0).roundNumber());
+
+            var hist2 = gameService.getBetHistory("multi_player_two", null, sess2, 10);
+            assertEquals(1, hist2.size());
+            assertEquals(bet2.roundNumber(), hist2.get(0).roundNumber());
+        } finally {
+            adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
+                    false,
+                    HouseProfitMode.STANDARD_FAIR,
+                    HouseProfitMode.STANDARD_FAIR.getDefaultTargetProfitPercent(),
+                    BigDecimal.ZERO
+            ));
+            TableConfig tc = tableConfigRepository.findById(TableConfig.SINGLETON_ID).orElseThrow();
+            tc.setSpinStartedAt(null);
+            tc.setLastSpinRoundId(null);
+            tc.setBettingStartedAt(java.time.Instant.now());
+            tc.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1L);
+            tableConfigRepository.save(tc);
         }
     }
 }

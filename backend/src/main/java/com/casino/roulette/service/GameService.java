@@ -6,11 +6,13 @@ import com.casino.roulette.dto.GameDtos.*;
 import com.casino.roulette.engine.AmericanWheel;
 import com.casino.roulette.engine.ProvablyFairRng;
 import com.casino.roulette.repository.PlayerRepository;
+import com.casino.roulette.repository.RoundEntryRepository;
 import com.casino.roulette.repository.SpinRoundRepository;
 import com.casino.roulette.repository.TableConfigRepository;
 import com.mongodb.client.MongoClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -26,12 +28,13 @@ import java.util.function.Supplier;
 public class GameService {
 
     private static final long BETTING_MS = 15_000L;
-    private static final long SPIN_MS = 11_500L;
-    private static final long RESULT_MS = 5_500L;
+    private static final long SPIN_MS = 9_000L;
+    private static final long RESULT_MS = 3_500L;
 
     private final PlayerRepository playerRepository;
     private final TableConfigRepository tableConfigRepository;
     private final SpinRoundRepository spinRoundRepository;
+    private final RoundEntryRepository roundEntryRepository;
     private final ProvablyFairRng rng;
     private final OperationsWalletClient operationsWalletClient;
     private final WalletService walletService;
@@ -45,11 +48,14 @@ public class GameService {
     private final String defaultGid;
     private final String defaultCurrency;
     private final SecureRandom secureRandom = new SecureRandom();
+    private final Object tableRoundLock = new Object();
+    private volatile long settlingRoundNumber = -1L;
 
     public GameService(
             PlayerRepository playerRepository,
             TableConfigRepository tableConfigRepository,
             SpinRoundRepository spinRoundRepository,
+            RoundEntryRepository roundEntryRepository,
             ProvablyFairRng rng,
             OperationsWalletClient operationsWalletClient,
             WalletService walletService,
@@ -66,6 +72,7 @@ public class GameService {
         this.playerRepository = playerRepository;
         this.tableConfigRepository = tableConfigRepository;
         this.spinRoundRepository = spinRoundRepository;
+        this.roundEntryRepository = roundEntryRepository;
         this.rng = rng;
         this.operationsWalletClient = operationsWalletClient;
         this.walletService = walletService;
@@ -80,13 +87,103 @@ public class GameService {
         this.defaultCurrency = hasText(defaultCurrency) ? defaultCurrency.trim().toUpperCase(Locale.ROOT) : "INR";
     }
 
-    public synchronized GameStateResponse getGameState() {
-        TableConfig config = getOrCreateConfigForUpdate();
+    @Scheduled(fixedDelay = 400)
+    public void tickSharedTableRound() {
+        advanceOrResolveTableRound(false);
+    }
+
+    public boolean resolveSharedRoundNow() {
+        return advanceOrResolveTableRound(true);
+    }
+
+    private boolean advanceOrResolveTableRound(boolean forceResolveIfPending) {
+        Instant now = Instant.now();
+        List<RoundEntry> entriesToResolve = null;
+        TableConfig snapshotConfig = null;
+        long roundToResolve = -1L;
+
+        synchronized (tableRoundLock) {
+            TableConfig config = getOrCreateConfigForUpdate();
+            if (config.getSpinStartedAt() != null) {
+                long elapsed = Math.max(0L, Duration.between(config.getSpinStartedAt(), now).toMillis());
+                if (elapsed >= SPIN_MS + RESULT_MS) {
+                    config.setSpinStartedAt(null);
+                    config.setLastSpinRoundId(null);
+                    config.setBettingStartedAt(now);
+                    long nextNum = Math.max(config.getActiveRoundNumber(), spinRoundRepository.findMaxRoundNumber()) + 1L;
+                    config.setActiveRoundNumber(nextNum);
+                    config.setUpdatedAt(now);
+                    tableConfigRepository.save(config);
+                }
+                return false;
+            }
+
+            if (settlingRoundNumber != -1L) {
+                return false;
+            }
+
+            if (config.getBettingStartedAt() == null) {
+                config.setBettingStartedAt(now);
+                if (config.getActiveRoundNumber() <= 0) {
+                    config.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1L);
+                }
+                tableConfigRepository.save(config);
+                return false;
+            }
+
+            long elapsed = Math.max(0L, Duration.between(config.getBettingStartedAt(), now).toMillis());
+            if (!forceResolveIfPending && elapsed < BETTING_MS) {
+                return false;
+            }
+
+            roundToResolve = config.getActiveRoundNumber() > 0
+                    ? config.getActiveRoundNumber()
+                    : spinRoundRepository.findMaxRoundNumber() + 1L;
+            List<RoundEntry> pending = roundEntryRepository.findByRoundNumberAndStatusOrderByCreatedAtAsc(roundToResolve, "PENDING");
+
+            if (pending.isEmpty()) {
+                if (!forceResolveIfPending) {
+                    // Restart 15s countdown for the current round when no player placed a bet.
+                    config.setBettingStartedAt(now);
+                    config.setActiveRoundNumber(roundToResolve);
+                    config.setUpdatedAt(now);
+                    tableConfigRepository.save(config);
+                }
+                return false;
+            }
+
+            settlingRoundNumber = roundToResolve;
+            entriesToResolve = pending;
+            snapshotConfig = config;
+        }
+
+        try {
+            resolveSharedRound(snapshotConfig, roundToResolve, entriesToResolve, now);
+            return true;
+        } finally {
+            settlingRoundNumber = -1L;
+        }
+    }
+
+    public GameStateResponse getGameState() {
+        return getGameState(null, null);
+    }
+
+    public GameStateResponse getGameState(String username, String partnerCode) {
+        advanceOrResolveTableRound(false);
+
+        TableConfig config;
+        synchronized (tableRoundLock) {
+            config = getOrCreateConfigForUpdate();
+        }
         Instant now = Instant.now();
 
         String roundPhase;
         long phaseRemainingMs;
         SpinResponse activeSpin = null;
+        long activeRoundNum = config.getActiveRoundNumber() > 0
+                ? config.getActiveRoundNumber()
+                : spinRoundRepository.findMaxRoundNumber() + 1L;
 
         if (config.getSpinStartedAt() != null) {
             long elapsed = Math.max(0L, Duration.between(config.getSpinStartedAt(), now).toMillis());
@@ -94,32 +191,54 @@ public class GameService {
                 roundPhase = "SPINNING";
                 phaseRemainingMs = SPIN_MS - elapsed;
                 activeSpin = loadSpinResponseById(config.getLastSpinRoundId(), config);
-            } else if (elapsed < SPIN_MS + RESULT_MS) {
-                roundPhase = "RESULT";
-                phaseRemainingMs = (SPIN_MS + RESULT_MS) - elapsed;
-                activeSpin = loadSpinResponseById(config.getLastSpinRoundId(), config);
             } else {
-                // Spin & result window completed: open next 15s betting window
-                config.setSpinStartedAt(null);
-                config.setLastSpinRoundId(null);
-                config.setBettingStartedAt(now);
-                config.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1);
-                tableConfigRepository.save(config);
-                roundPhase = "BETTING";
-                phaseRemainingMs = BETTING_MS;
+                roundPhase = "RESULT";
+                phaseRemainingMs = Math.max(0L, (SPIN_MS + RESULT_MS) - elapsed);
+                activeSpin = loadSpinResponseById(config.getLastSpinRoundId(), config);
             }
         } else {
-            long elapsed = Math.max(0L, Duration.between(config.getBettingStartedAt(), now).toMillis());
-            if (elapsed >= BETTING_MS + 2500L) {
-                // Stale timer after idle gap: start a fresh 15s betting window
-                config.setBettingStartedAt(now);
-                config.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1);
-                tableConfigRepository.save(config);
-                phaseRemainingMs = BETTING_MS;
-            } else {
-                phaseRemainingMs = Math.max(0L, BETTING_MS - elapsed);
-            }
+            long elapsed = config.getBettingStartedAt() == null
+                    ? 0L
+                    : Math.max(0L, Duration.between(config.getBettingStartedAt(), now).toMillis());
+            phaseRemainingMs = Math.max(0L, BETTING_MS - elapsed);
             roundPhase = "BETTING";
+        }
+
+        long displayedRound = activeSpin != null ? activeSpin.roundNumber() : activeRoundNum;
+        List<RoundEntry> roundEntries = roundEntryRepository.findByRoundNumberOrderByCreatedAtAsc(displayedRound);
+        BigDecimal currentRoundPoolTotal = roundEntries.stream()
+                .filter(e -> !"REFUNDED".equals(e.getStatus()))
+                .map(e -> e.getTotalStake() == null ? BigDecimal.ZERO : e.getTotalStake())
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+        int currentRoundPlayerCount = (int) roundEntries.stream()
+                .filter(e -> !"REFUNDED".equals(e.getStatus()))
+                .map(RoundEntry::getPlayerUsername)
+                .distinct()
+                .count();
+
+        String playerKey = hasText(username) ? resolvePlayerKey(username, partnerCode) : null;
+        List<BetSettlement> myCurrentRoundBets = List.of();
+        BigDecimal myCurrentRoundStake = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        PlayerRoundSettlementDto mySpinResult = null;
+
+        if (playerKey != null) {
+            List<RoundEntry> playerPending = roundEntries.stream()
+                    .filter(e -> playerKey.equals(e.getPlayerUsername()) && "PENDING".equals(e.getStatus()))
+                    .toList();
+            if (!playerPending.isEmpty()) {
+                myCurrentRoundBets = playerPending.stream()
+                        .flatMap(e -> e.getBets().stream())
+                        .map(GameService::toBetSettlement)
+                        .toList();
+                myCurrentRoundStake = playerPending.stream()
+                        .map(RoundEntry::getTotalStake)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)
+                        .setScale(2, RoundingMode.HALF_UP);
+            }
+            if (activeSpin != null) {
+                mySpinResult = buildPlayerRoundSettlement(roundEntries, playerKey, activeSpin);
+            }
         }
 
         List<SpinRound> recent = spinRoundRepository.findAllByOrderByRoundNumberDesc(PageRequest.of(0, 50));
@@ -174,14 +293,354 @@ public class GameService {
                 freq,
                 roundPhase,
                 phaseRemainingMs,
-                config.getActiveRoundNumber(),
+                activeRoundNum,
                 activeSpin,
                 operationsWalletClient.isEnabled(),
                 providerCode,
                 providerGameCode,
                 defaultGid,
-                defaultCurrency
+                defaultCurrency,
+                currentRoundPoolTotal,
+                currentRoundPlayerCount,
+                myCurrentRoundBets,
+                myCurrentRoundStake,
+                mySpinResult
         );
+    }
+
+    public PlaceRoundBetResponse placeRoundBet(SpinRequest request, String idempotencyHeader) {
+        boolean operatorMode = hasText(request.token()) && hasText(request.partnerCode());
+        if (operationsWalletClient.isEnabled() && !operatorMode) {
+            throw new IllegalStateException("Operator session (token and partnerCode) is required when OPS_ENABLED=true.");
+        }
+        String normalizedUser = resolvePlayerKey(request.username(), request.partnerCode());
+        String idempotencyKey = resolveIdempotencyKey(idempotencyHeader, request, operatorMode, normalizedUser);
+        if (idempotencyKey != null) {
+            Optional<RoundEntry> replay = roundEntryRepository.findByIdempotencyKey(idempotencyKey);
+            if (replay.isPresent()) {
+                RoundEntry existing = replay.get();
+                BigDecimal currentBalance = playerRepository.findById(existing.getPlayerId())
+                        .map(Player::getBalance)
+                        .orElse(BigDecimal.ZERO);
+                BigDecimal playerTotalStake = sumPlayerStakeInRound(existing.getRoundNumber(), normalizedUser);
+                return new PlaceRoundBetResponse(
+                        existing.getRoundNumber(),
+                        existing.getId(),
+                        existing.getSessionId(),
+                        existing.getTotalStake(),
+                        playerTotalStake,
+                        currentBalance,
+                        Math.max(0L, BETTING_MS - Duration.between(getOrCreateConfig().getBettingStartedAt(), Instant.now()).toMillis())
+                );
+            }
+        }
+
+        TableConfig config;
+        long targetRoundNumber;
+        long remainingMs;
+        Player player;
+        List<ValidatedBet> validatedBets;
+        BigDecimal totalStake;
+
+        synchronized (tableRoundLock) {
+            advanceOrResolveTableRound(false);
+            config = getOrCreateConfigForUpdate();
+            if (!config.isTableOpen()) {
+                throw new IllegalStateException("Table is currently closed for maintenance by Admin");
+            }
+            if (config.getSpinStartedAt() != null || settlingRoundNumber != -1L) {
+                throw new IllegalStateException("Betting is closed for this round. Please wait for the next 15s round.");
+            }
+            targetRoundNumber = config.getActiveRoundNumber() > 0
+                    ? config.getActiveRoundNumber()
+                    : spinRoundRepository.findMaxRoundNumber() + 1L;
+            if (config.getBettingStartedAt() == null) {
+                config.setBettingStartedAt(Instant.now());
+                config.setActiveRoundNumber(targetRoundNumber);
+                tableConfigRepository.save(config);
+            }
+            long elapsed = Math.max(0L, Duration.between(config.getBettingStartedAt(), Instant.now()).toMillis());
+            remainingMs = Math.max(0L, BETTING_MS - elapsed);
+
+            player = resolveActivePlayer(request, normalizedUser, operatorMode);
+            validatedBets = validateBets(request.bets(), config, true);
+            totalStake = sumStakes(validatedBets);
+
+            BigDecimal existingInRound = sumPlayerStakeInRound(targetRoundNumber, normalizedUser);
+            if (existingInRound.add(totalStake).compareTo(config.getMaxBet()) > 0) {
+                throw new IllegalArgumentException("Combined round wager exceeds table maximum " + config.getMaxBet());
+            }
+            if (!operatorMode && player.getBalance().compareTo(totalStake) < 0) {
+                throw new IllegalArgumentException("Insufficient balance (" + player.getBalance() + ") for wager " + totalStake);
+            }
+        }
+
+        String entryId = UUID.randomUUID().toString();
+        String shortEntry = entryId.replace("-", "").substring(0, 8);
+        String roundId = "rnd" + targetRoundNumber;
+        String effectiveGid = hasText(request.gid()) ? request.gid().trim() : defaultGid;
+        String betTranId = effectiveGid + "-" + roundId + "-" + shortEntry + settlementMode.betSuffix;
+        String winTranId = effectiveGid + "-" + roundId + "-" + shortEntry + settlementMode.winSuffix;
+        String sessionId = resolveSessionId(request);
+
+        BigDecimal authoritativeAfterBet = null;
+        if (operatorMode) {
+            authoritativeAfterBet = operationsWalletClient.creditTransfer(
+                    request.token().trim(),
+                    request.partnerCode().trim(),
+                    request.userId(),
+                    effectiveGid,
+                    totalStake,
+                    BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                    settlementMode.betGameType,
+                    betTranId,
+                    1,
+                    roundId
+            );
+        }
+
+        final BigDecimal opsBalance = authoritativeAfterBet;
+        synchronized (tableRoundLock) {
+            TableConfig latestConfig = getOrCreateConfigForUpdate();
+            if (latestConfig.getSpinStartedAt() != null
+                    || latestConfig.getActiveRoundNumber() != targetRoundNumber
+                    || settlingRoundNumber == targetRoundNumber) {
+                if (operatorMode) {
+                    tryRefundBet(request, effectiveGid, totalStake, targetRoundNumber, roundId, player);
+                }
+                throw new IllegalStateException("Betting window closed for round #" + targetRoundNumber + ". Next round opens shortly.");
+            }
+
+            Player freshPlayer = resolveActivePlayer(request, normalizedUser, operatorMode);
+            Player updatedPlayer = executeInTransaction(() -> {
+                Player nextPlayer = operatorMode
+                        ? walletService.syncAuthoritativeBalance(
+                                freshPlayer,
+                                opsBalance,
+                                totalStake,
+                                BigDecimal.ZERO,
+                                "BET",
+                                targetRoundNumber,
+                                roundId,
+                                betTranId
+                        )
+                        : walletService.debitBet(freshPlayer, totalStake, targetRoundNumber, roundId, betTranId);
+
+                RoundEntry entry = new RoundEntry();
+                entry.setId(entryId);
+                entry.setRoundNumber(targetRoundNumber);
+                entry.setPlayerId(nextPlayer.getId());
+                entry.setPlayerUsername(normalizedUser);
+                entry.setDisplayName(hasText(request.username()) ? request.username().trim() : normalizedUser);
+                entry.setSessionId(sessionId);
+                entry.setIdempotencyKey(idempotencyKey);
+                entry.setOperatorMode(operatorMode);
+                if (operatorMode) {
+                    entry.setToken(request.token().trim());
+                    entry.setPartnerCode(request.partnerCode().trim());
+                    entry.setGid(effectiveGid);
+                    entry.setGameCode(request.gameCode());
+                    entry.setExtsess(request.extsess());
+                    entry.setUserId(request.userId());
+                }
+                entry.setClientSpinId(request.clientSpinId());
+                entry.setTotalStake(totalStake);
+                entry.setStatus("PENDING");
+                entry.setBetTranId(betTranId);
+                entry.setWinTranId(winTranId);
+
+                List<BetRecord> betRecords = new ArrayList<>(validatedBets.size());
+                for (ValidatedBet vb : validatedBets) {
+                    BetRecord rec = new BetRecord();
+                    rec.setBetType(vb.betType());
+                    rec.setNumbersCsv(String.join(",", vb.numbers()));
+                    rec.setStake(vb.stake());
+                    rec.setPayout(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+                    rec.setWon(false);
+                    rec.setPlayerUsername(normalizedUser);
+                    rec.setSessionId(sessionId);
+                    betRecords.add(rec);
+                }
+                entry.setBets(betRecords);
+                roundEntryRepository.save(entry);
+                return nextPlayer;
+            });
+
+            BigDecimal playerTotalStake = sumPlayerStakeInRound(targetRoundNumber, normalizedUser);
+            return new PlaceRoundBetResponse(
+                    targetRoundNumber,
+                    entryId,
+                    sessionId,
+                    totalStake,
+                    playerTotalStake,
+                    updatedPlayer.getBalance(),
+                    remainingMs
+            );
+        }
+    }
+
+    private void resolveSharedRound(TableConfig config, long roundNumber, List<RoundEntry> entries, Instant now) {
+        List<ValidatedBet> allPoolBets = new ArrayList<>();
+        BigDecimal totalRoundStake = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+
+        for (RoundEntry entry : entries) {
+            totalRoundStake = totalRoundStake.add(entry.getTotalStake() == null ? BigDecimal.ZERO : entry.getTotalStake());
+            if (entry.getBets() == null) continue;
+            for (BetRecord b : entry.getBets()) {
+                List<String> nums = hasText(b.getNumbersCsv())
+                        ? Arrays.asList(b.getNumbersCsv().split(","))
+                        : List.of();
+                allPoolBets.add(new ValidatedBet(b.getBetType(), nums, b.getStake()));
+            }
+        }
+
+        String serverSeed = config.getCurrentServerSeed();
+        String serverSeedHash = config.getCurrentServerSeedHash();
+        long nonce = config.getNextNonce();
+        String clientSeed = "shared-round-" + roundNumber;
+
+        int wheelIndex = rng.derivePocketIndex(serverSeed, clientSeed, nonce);
+        String winningPocket = AmericanWheel.getPocketAt(wheelIndex);
+        PocketColor pocketColor = AmericanWheel.getColor(winningPocket);
+
+        HouseProfitMode activeProfitMode = config.getHouseProfitMode() != null
+                ? config.getHouseProfitMode()
+                : HouseProfitMode.STANDARD_FAIR;
+        boolean profitAdjusted = false;
+        if (config.isHouseProfitControlEnabled()
+                && activeProfitMode != HouseProfitMode.STANDARD_FAIR
+                && !allPoolBets.isEmpty()) {
+            BigDecimal naturalPayout = computeBetsPayout(allPoolBets, winningPocket);
+            int adjustedIndex = applyHouseProfitControlIfNeeded(wheelIndex, allPoolBets, totalRoundStake, naturalPayout, config);
+            if (adjustedIndex != wheelIndex) {
+                wheelIndex = adjustedIndex;
+                winningPocket = AmericanWheel.getPocketAt(wheelIndex);
+                pocketColor = AmericanWheel.getColor(winningPocket);
+                profitAdjusted = true;
+            }
+        }
+
+        final String finalWinningPocket = winningPocket;
+        final PocketColor finalPocketColor = pocketColor;
+        String roundId = "rnd" + roundNumber;
+        BigDecimal totalRoundPayout = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        List<BetRecord> allSpinRoundBets = new ArrayList<>();
+
+        for (RoundEntry entry : entries) {
+            BigDecimal entryPayout = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+            if (entry.getBets() != null) {
+                for (BetRecord b : entry.getBets()) {
+                    List<String> nums = hasText(b.getNumbersCsv())
+                            ? Arrays.asList(b.getNumbersCsv().split(","))
+                            : List.of();
+                    boolean won = nums.contains(winningPocket);
+                    BigDecimal payout = won
+                            ? b.getStake().multiply(BigDecimal.valueOf(b.getBetType().getPayoutMultiplier() + 1L)).setScale(2, RoundingMode.HALF_UP)
+                            : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+                    b.setWon(won);
+                    b.setPayout(payout);
+                    entryPayout = entryPayout.add(payout);
+                    allSpinRoundBets.add(b);
+                }
+            }
+            totalRoundPayout = totalRoundPayout.add(entryPayout);
+
+            BigDecimal finalEntryPayout = entryPayout;
+            BigDecimal opsBalance = null;
+            if (entry.isOperatorMode() && finalEntryPayout.compareTo(BigDecimal.ZERO) > 0) {
+                String gid = hasText(entry.getGid()) ? entry.getGid() : defaultGid;
+                opsBalance = operationsWalletClient.creditTransfer(
+                        entry.getToken(),
+                        entry.getPartnerCode(),
+                        entry.getUserId(),
+                        gid,
+                        BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                        finalEntryPayout,
+                        settlementMode.winGameType,
+                        entry.getWinTranId(),
+                        1,
+                        roundId
+                );
+            }
+
+            final BigDecimal settledOpsBal = opsBalance;
+            executeInTransaction(() -> {
+                if (finalEntryPayout.compareTo(BigDecimal.ZERO) > 0) {
+                    playerRepository.findById(entry.getPlayerId()).ifPresent(p -> {
+                        if (entry.isOperatorMode() && settledOpsBal != null) {
+                            walletService.syncAuthoritativeBalance(
+                                    p,
+                                    settledOpsBal,
+                                    BigDecimal.ZERO,
+                                    finalEntryPayout,
+                                    "WIN",
+                                    roundNumber,
+                                    roundId,
+                                    entry.getWinTranId()
+                            );
+                        } else if (!entry.isOperatorMode()) {
+                            walletService.creditWin(p, finalEntryPayout, roundNumber, roundId, entry.getWinTranId());
+                        }
+                    });
+                }
+                entry.setWinningPocket(finalWinningPocket);
+                entry.setPocketColor(finalPocketColor);
+                entry.setTotalPayout(finalEntryPayout);
+                entry.setNetProfit(finalEntryPayout.subtract(entry.getTotalStake()).setScale(2, RoundingMode.HALF_UP));
+                entry.setStatus("SETTLED");
+                entry.setSettledAt(now);
+                return roundEntryRepository.save(entry);
+            });
+        }
+
+        List<String> distinctUsers = entries.stream()
+                .map(RoundEntry::getPlayerUsername)
+                .filter(GameService::hasText)
+                .distinct()
+                .toList();
+        String playerSummary = distinctUsers.size() == 1
+                ? distinctUsers.get(0)
+                : distinctUsers.size() + " players (" + String.join(", ", distinctUsers.stream().limit(3).toList()) + ")";
+        String sessionSummary = entries.size() == 1
+                ? entries.get(0).getSessionId()
+                : "shared-rnd-" + roundNumber;
+
+        SpinRound spinRound = new SpinRound();
+        spinRound.setRoundNumber(roundNumber);
+        spinRound.setWinningPocket(winningPocket);
+        spinRound.setWheelIndex(wheelIndex);
+        spinRound.setPocketColor(pocketColor);
+        spinRound.setTotalBetAmount(totalRoundStake);
+        spinRound.setTotalPayoutAmount(totalRoundPayout);
+        spinRound.setNetHouseProfit(totalRoundStake.subtract(totalRoundPayout).setScale(2, RoundingMode.HALF_UP));
+        spinRound.setServerSeed(serverSeed);
+        spinRound.setServerSeedHash(serverSeedHash);
+        spinRound.setClientSeed(clientSeed);
+        spinRound.setNonce(nonce);
+        spinRound.setPlayerId(entries.size() == 1 ? entries.get(0).getPlayerId() : null);
+        spinRound.setPlayerUsername(playerSummary);
+        spinRound.setSessionId(sessionSummary);
+        spinRound.setHouseProfitMode(activeProfitMode.name());
+        spinRound.setProfitAdjusted(profitAdjusted);
+        spinRound.setBets(allSpinRoundBets);
+        spinRound.setCreatedAt(now);
+
+        SpinRound savedRound = spinRoundRepository.save(spinRound);
+
+        synchronized (tableRoundLock) {
+            TableConfig latest = getOrCreateConfigForUpdate();
+            String nextServerSeed = rng.generateServerSeed();
+            String nextServerSeedHash = rng.sha256(nextServerSeed);
+            latest.setCurrentServerSeed(nextServerSeed);
+            latest.setCurrentServerSeedHash(nextServerSeedHash);
+            latest.setNextNonce(nonce + 1L);
+            latest.setSpinStartedAt(now);
+            latest.setBettingStartedAt(null);
+            latest.setActiveRoundNumber(roundNumber);
+            latest.setLastSpinRoundId(savedRound.getId());
+            latest.setUpdatedAt(now);
+            tableConfigRepository.save(latest);
+        }
     }
 
     public PlayerDto bootOperatorSession(SessionBootRequest request) {
@@ -451,6 +910,8 @@ public class GameService {
             record.setStake(vb.stake());
             record.setPayout(payout);
             record.setWon(won);
+            record.setPlayerUsername(normalizedUser);
+            record.setSessionId(sessionId);
             round.addBet(record);
 
             settlements.add(new BetSettlement(vb.betType(), vb.numbers(), vb.stake(), payout, won));
@@ -559,7 +1020,7 @@ public class GameService {
         }
     }
 
-    private SpinResponse executeInTransaction(Supplier<SpinResponse> action) {
+    private <T> T executeInTransaction(Supplier<T> action) {
         if (MongoConfig.supportsTransactions(mongoClient, mongoTransactionsMode)) {
             return transactionTemplate.execute(status -> action.get());
         }
@@ -760,31 +1221,81 @@ public class GameService {
     public List<BetHistoryItemDto> getBetHistory(String username, String partnerCode, String sessionId, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         PageRequest page = PageRequest.of(0, safeLimit);
+        String playerKey = hasText(username) ? resolvePlayerKey(username, partnerCode) : null;
+        String sessionFilter = hasText(sessionId) ? sessionId.trim() : null;
 
-        List<SpinRound> rounds;
-        if (hasText(username)) {
-            String playerKey = resolvePlayerKey(username, partnerCode);
-            rounds = spinRoundRepository.findByPlayerUsernameOrderByRoundNumberDesc(playerKey, page);
-        } else if (hasText(sessionId)) {
-            rounds = spinRoundRepository.findBySessionIdOrderByRoundNumberDesc(sessionId.trim(), page);
+        List<RoundEntry> entries;
+        if (playerKey != null) {
+            entries = roundEntryRepository.findByPlayerUsernameAndStatusOrderByCreatedAtDesc(playerKey, "SETTLED", page);
+        } else if (sessionFilter != null) {
+            entries = roundEntryRepository.findBySessionIdAndStatusOrderByCreatedAtDesc(sessionFilter, "SETTLED", page);
         } else {
-            rounds = spinRoundRepository.findAllByOrderByRoundNumberDesc(page);
+            entries = roundEntryRepository.findByStatusOrderByCreatedAtDesc("SETTLED", page);
         }
 
-        String sessionFilter = hasText(sessionId) ? sessionId.trim() : null;
-        return rounds.stream()
-                .filter(r -> sessionFilter == null || sessionFilter.equals(r.getSessionId()))
-                .flatMap(r -> r.getBets().stream().map(b -> {
+        List<BetHistoryItemDto> items = new ArrayList<>();
+        Set<String> seenBetIds = new HashSet<>();
+
+        for (RoundEntry e : entries) {
+            if (sessionFilter != null && !sessionFilter.equals(e.getSessionId())) {
+                continue;
+            }
+            if (e.getBets() == null) continue;
+            for (BetRecord b : e.getBets()) {
+                if (!seenBetIds.add(b.getId())) continue;
+                List<String> numbers = hasText(b.getNumbersCsv())
+                        ? Arrays.asList(b.getNumbersCsv().split(","))
+                        : List.of();
+                BigDecimal stake = b.getStake() == null ? BigDecimal.ZERO : b.getStake();
+                BigDecimal payout = b.getPayout() == null ? BigDecimal.ZERO : b.getPayout();
+                items.add(new BetHistoryItemDto(
+                        b.getId(),
+                        e.getSessionId(),
+                        e.getRoundNumber(),
+                        e.getPlayerUsername(),
+                        b.getBetType(),
+                        numbers,
+                        stake,
+                        payout,
+                        payout.subtract(stake).setScale(2, RoundingMode.HALF_UP),
+                        b.isWon(),
+                        e.getWinningPocket(),
+                        e.getPocketColor(),
+                        b.getCreatedAt() != null ? b.getCreatedAt() : e.getCreatedAt()
+                ));
+            }
+        }
+
+        if (items.size() < safeLimit) {
+            List<SpinRound> rounds;
+            if (playerKey != null) {
+                rounds = spinRoundRepository.findByPlayerUsernameOrderByRoundNumberDesc(playerKey, page);
+            } else if (sessionFilter != null) {
+                rounds = spinRoundRepository.findBySessionIdOrderByRoundNumberDesc(sessionFilter, page);
+            } else {
+                rounds = spinRoundRepository.findAllByOrderByRoundNumberDesc(page);
+            }
+            for (SpinRound r : rounds) {
+                if (sessionFilter != null && !sessionFilter.equals(r.getSessionId())) {
+                    continue;
+                }
+                if (r.getBets() == null) continue;
+                for (BetRecord b : r.getBets()) {
+                    if (!seenBetIds.add(b.getId())) continue;
+                    String betUser = hasText(b.getPlayerUsername()) ? b.getPlayerUsername() : r.getPlayerUsername();
+                    String betSess = hasText(b.getSessionId()) ? b.getSessionId() : r.getSessionId();
+                    if (playerKey != null && !playerKey.equals(betUser)) continue;
+                    if (sessionFilter != null && !sessionFilter.equals(betSess)) continue;
                     List<String> numbers = hasText(b.getNumbersCsv())
                             ? Arrays.asList(b.getNumbersCsv().split(","))
                             : List.of();
                     BigDecimal stake = b.getStake() == null ? BigDecimal.ZERO : b.getStake();
                     BigDecimal payout = b.getPayout() == null ? BigDecimal.ZERO : b.getPayout();
-                    return new BetHistoryItemDto(
+                    items.add(new BetHistoryItemDto(
                             b.getId(),
-                            r.getSessionId(),
+                            betSess,
                             r.getRoundNumber(),
-                            r.getPlayerUsername(),
+                            betUser,
                             b.getBetType(),
                             numbers,
                             stake,
@@ -794,10 +1305,135 @@ public class GameService {
                             r.getWinningPocket(),
                             r.getPocketColor(),
                             b.getCreatedAt() != null ? b.getCreatedAt() : r.getCreatedAt()
-                    );
-                }))
+                    ));
+                }
+            }
+        }
+
+        return items.stream()
+                .sorted(Comparator.comparing(BetHistoryItemDto::roundNumber).reversed()
+                        .thenComparing(BetHistoryItemDto::createdAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .limit(safeLimit)
                 .toList();
+    }
+
+    private Player resolveActivePlayer(SpinRequest request, String normalizedUser, boolean operatorMode) {
+        Player player = operatorMode
+                ? playerRepository.findByUsername(normalizedUser).orElseGet(() -> {
+                    Player p = new Player();
+                    p.setUsername(normalizedUser);
+                    p.setDisplayName(request.username().trim());
+                    p.setBalance(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+                    return playerRepository.save(p);
+                })
+                : playerRepository.findByUsername(normalizedUser)
+                        .orElseThrow(() -> new NoSuchElementException("Player not found: " + request.username()));
+        if (player.getStatus() == PlayerStatus.SUSPENDED) {
+            throw new IllegalStateException("Your account is suspended. Contact table administrator.");
+        }
+        return player;
+    }
+
+    private List<ValidatedBet> validateBets(List<BetRequest> rawBetsInput, TableConfig config, boolean requireNonEmpty) {
+        List<BetRequest> rawBets = rawBetsInput == null ? List.of() : rawBetsInput;
+        List<ValidatedBet> validatedBets = new ArrayList<>(rawBets.size());
+        BigDecimal totalStake = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+
+        for (BetRequest betReq : rawBets) {
+            BigDecimal stake = betReq.stake().setScale(2, RoundingMode.HALF_UP);
+            if (stake.compareTo(config.getMinBet()) < 0) {
+                throw new IllegalArgumentException("Bet stake " + stake + " is below table minimum " + config.getMinBet());
+            }
+            if (betReq.betType() == BetType.STRAIGHT && stake.compareTo(config.getMaxStraightBet()) > 0) {
+                throw new IllegalArgumentException("Straight-up bet " + stake + " exceeds max straight limit " + config.getMaxStraightBet());
+            }
+            List<String> canonicalNumbers = AmericanWheel.validateBetNumbers(betReq.betType(), betReq.numbers());
+            validatedBets.add(new ValidatedBet(betReq.betType(), canonicalNumbers, stake));
+            totalStake = totalStake.add(stake);
+        }
+
+        if (requireNonEmpty && totalStake.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Place at least one bet.");
+        }
+        if (totalStake.compareTo(config.getMaxBet()) > 0) {
+            throw new IllegalArgumentException("Total wager " + totalStake + " exceeds table maximum " + config.getMaxBet());
+        }
+        return validatedBets;
+    }
+
+    private BigDecimal sumStakes(List<ValidatedBet> bets) {
+        BigDecimal sum = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        for (ValidatedBet vb : bets) {
+            sum = sum.add(vb.stake());
+        }
+        return sum.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal sumPlayerStakeInRound(long roundNumber, String normalizedUser) {
+        return roundEntryRepository.findByRoundNumberAndPlayerUsernameOrderByCreatedAtAsc(roundNumber, normalizedUser)
+                .stream()
+                .filter(e -> !"REFUNDED".equals(e.getStatus()))
+                .map(e -> e.getTotalStake() == null ? BigDecimal.ZERO : e.getTotalStake())
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private PlayerRoundSettlementDto buildPlayerRoundSettlement(
+            List<RoundEntry> roundEntries,
+            String playerKey,
+            SpinResponse activeSpin
+    ) {
+        List<RoundEntry> playerSettled = roundEntries.stream()
+                .filter(e -> playerKey.equals(e.getPlayerUsername()) && "SETTLED".equals(e.getStatus()))
+                .toList();
+        if (playerSettled.isEmpty()) {
+            return null;
+        }
+        BigDecimal totalStake = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalPayout = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        List<BetSettlement> betResults = new ArrayList<>();
+        Instant settledAt = activeSpin.timestamp();
+
+        for (RoundEntry e : playerSettled) {
+            totalStake = totalStake.add(e.getTotalStake() == null ? BigDecimal.ZERO : e.getTotalStake());
+            totalPayout = totalPayout.add(e.getTotalPayout() == null ? BigDecimal.ZERO : e.getTotalPayout());
+            if (e.getSettledAt() != null) {
+                settledAt = e.getSettledAt();
+            }
+            if (e.getBets() != null) {
+                for (BetRecord b : e.getBets()) {
+                    betResults.add(toBetSettlement(b));
+                }
+            }
+        }
+        BigDecimal currentBalance = playerRepository.findByUsername(playerKey)
+                .map(Player::getBalance)
+                .orElse(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+
+        return new PlayerRoundSettlementDto(
+                activeSpin.roundNumber(),
+                activeSpin.winningPocket(),
+                activeSpin.pocketColor(),
+                totalStake.setScale(2, RoundingMode.HALF_UP),
+                totalPayout.setScale(2, RoundingMode.HALF_UP),
+                totalPayout.subtract(totalStake).setScale(2, RoundingMode.HALF_UP),
+                currentBalance,
+                betResults,
+                settledAt
+        );
+    }
+
+    private static BetSettlement toBetSettlement(BetRecord b) {
+        List<String> nums = hasText(b.getNumbersCsv())
+                ? Arrays.asList(b.getNumbersCsv().split(","))
+                : List.of();
+        return new BetSettlement(
+                b.getBetType(),
+                nums,
+                b.getStake() == null ? BigDecimal.ZERO : b.getStake(),
+                b.getPayout() == null ? BigDecimal.ZERO : b.getPayout(),
+                b.isWon()
+        );
     }
 
     private TableConfig getOrCreateConfig() {

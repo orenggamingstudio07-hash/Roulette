@@ -186,6 +186,28 @@ public final class GameDtos {
             PlayerStatus status
     ) {}
 
+    public record PlaceRoundBetResponse(
+            long roundNumber,
+            String entryId,
+            String sessionId,
+            BigDecimal acceptedStake,
+            BigDecimal playerTotalRoundStake,
+            BigDecimal updatedBalance,
+            long phaseRemainingMs
+    ) {}
+
+    public record PlayerRoundSettlementDto(
+            long roundNumber,
+            String winningPocket,
+            PocketColor pocketColor,
+            BigDecimal totalStake,
+            BigDecimal totalPayout,
+            BigDecimal netProfit,
+            BigDecimal updatedBalance,
+            List<BetSettlement> betResults,
+            Instant settledAt
+    ) {}
+
     public record GameStateResponse(
             List<String> wheelOrder,
             TableConfigDto tableConfig,
@@ -204,8 +226,60 @@ public final class GameDtos {
             String providerCode,
             String gameCode,
             String defaultGid,
-            String defaultCurrency
-    ) {}
+            String defaultCurrency,
+            BigDecimal currentRoundPoolTotal,
+            int currentRoundPlayerCount,
+            List<BetSettlement> myCurrentRoundBets,
+            BigDecimal myCurrentRoundStake,
+            PlayerRoundSettlementDto mySpinResult
+    ) {
+        public GameStateResponse(
+                List<String> wheelOrder,
+                TableConfigDto tableConfig,
+                String currentServerSeedHash,
+                long nextNonce,
+                List<RecentSpinDto> recentSpins,
+                List<String> hotNumbers,
+                List<String> coldNumbers,
+                Map<String, Long> colorDistribution,
+                Map<String, Long> pocketCounts,
+                String roundPhase,
+                long phaseRemainingMs,
+                long currentRoundNumber,
+                SpinResponse activeSpin,
+                boolean opsEnabled,
+                String providerCode,
+                String gameCode,
+                String defaultGid,
+                String defaultCurrency
+        ) {
+            this(
+                    wheelOrder,
+                    tableConfig,
+                    currentServerSeedHash,
+                    nextNonce,
+                    recentSpins,
+                    hotNumbers,
+                    coldNumbers,
+                    colorDistribution,
+                    pocketCounts,
+                    roundPhase,
+                    phaseRemainingMs,
+                    currentRoundNumber,
+                    activeSpin,
+                    opsEnabled,
+                    providerCode,
+                    gameCode,
+                    defaultGid,
+                    defaultCurrency,
+                    BigDecimal.ZERO,
+                    0,
+                    List.of(),
+                    BigDecimal.ZERO,
+                    null
+            );
+        }
+    }
 
     public record TopUpRequest(
             @NotNull(message = "Amount is required")

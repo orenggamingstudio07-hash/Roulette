@@ -171,6 +171,9 @@ export default function App() {
     isOperatorSession ? null : savedInitial?.lastSpinBets || null
   );
 
+  const [lockedBetsMap, setLockedBetsMap] = useState({});
+  const [bettingSubmitting, setBettingSubmitting] = useState(false);
+  const [displayRemainingMs, setDisplayRemainingMs] = useState(15000);
   const [spinning, setSpinning] = useState(false);
   const [spinId, setSpinId] = useState(0);
   const [pendingResult, setPendingResult] = useState(null);
@@ -188,6 +191,8 @@ export default function App() {
 
   const betsMapRef = useRef(betsMap);
   betsMapRef.current = betsMap;
+  const lockedBetsMapRef = useRef(lockedBetsMap);
+  lockedBetsMapRef.current = lockedBetsMap;
   const usernameRef = useRef(username);
   usernameRef.current = username;
   const pendingResultRef = useRef(pendingResult);
@@ -199,10 +204,17 @@ export default function App() {
   const spinningRef = useRef(spinning);
   spinningRef.current = spinning;
   const spinInFlightRef = useRef(false);
+  const betInFlightRef = useRef(false);
   const pendingSpinIdRef = useRef(null);
   const lastWalletSyncAtRef = useRef(0);
+  const lastAnimatedRoundRef = useRef(null);
+  const lastCompletedRoundRef = useRef(null);
+  const activeRoundNumRef = useRef(null);
+  const autoSubmittedRoundRef = useRef(null);
 
-  const bettingOpen = !spinning && walletReady && !sessionExpired;
+  const roundPhase = gameState?.roundPhase || 'BETTING';
+  const countdownSec = Math.max(0, Math.ceil(Number(displayRemainingMs ?? 0) / 1000));
+  const bettingOpen = roundPhase === 'BETTING' && !spinning && walletReady && !sessionExpired;
   const visibleChips = useMemo(() => CHIPS.slice(chipOffset, chipOffset + 5), [chipOffset]);
 
   // Persist active bets, user & last spin bets across refreshes (standalone mode only)
@@ -229,7 +241,10 @@ export default function App() {
         if (!skipWalletBoot) {
           lastWalletSyncAtRef.current = Date.now();
         }
-        const statePromise = fetch(apiUrl('/api/game/state'));
+        const stateParams = new URLSearchParams();
+        if (activeUser) stateParams.set('username', activeUser);
+        if (launchSession.partnerCode) stateParams.set('partnerCode', launchSession.partnerCode);
+        const statePromise = fetch(apiUrl(`/api/game/state?${stateParams.toString()}`));
         let playerPromise = null;
 
         if (isOperatorSession && !skipWalletBoot) {
@@ -259,8 +274,83 @@ export default function App() {
         if (stateRes.ok) {
           state = await stateRes.json();
           setGameState(state);
+          setDisplayRemainingMs(Number(state.phaseRemainingMs ?? 15000));
+
           if (state.recentSpins?.length > 0 && !revealedPocketRef.current) {
             setRevealedPocket(state.recentSpins[0].winningPocket);
+          }
+
+          if (state.roundPhase === 'BETTING') {
+            if (activeRoundNumRef.current !== state.currentRoundNumber) {
+              activeRoundNumRef.current = state.currentRoundNumber;
+              autoSubmittedRoundRef.current = null;
+              setShowResultPopup(false);
+              setActiveView('wide');
+            }
+            if (Array.isArray(state.myCurrentRoundBets) && state.myCurrentRoundBets.length > 0) {
+              const serverLocked = {};
+              for (const b of state.myCurrentRoundBets) {
+                const key = makeBetKey(b.betType, b.numbers);
+                serverLocked[key] = {
+                  betType: b.betType,
+                  numbers: b.numbers,
+                  stake: Number(serverLocked[key]?.stake || 0) + Number(b.stake || 0),
+                };
+              }
+              setLockedBetsMap(serverLocked);
+            } else {
+              setLockedBetsMap({});
+            }
+          }
+
+          if (
+            state.roundPhase === 'SPINNING' &&
+            state.activeSpin &&
+            lastAnimatedRoundRef.current !== state.activeSpin.roundNumber
+          ) {
+            lastAnimatedRoundRef.current = state.activeSpin.roundNumber;
+            const myRes = state.mySpinResult;
+            const syncedSpin = myRes
+              ? {
+                  ...state.activeSpin,
+                  totalStake: myRes.totalStake,
+                  totalPayout: myRes.totalPayout,
+                  netProfit: myRes.netProfit,
+                  updatedBalance: myRes.updatedBalance,
+                  betResults: myRes.betResults,
+                }
+              : {
+                  ...state.activeSpin,
+                  totalStake: 0,
+                  totalPayout: 0,
+                  netProfit: 0,
+                  betResults: [],
+                };
+
+            const hadLocked = Object.keys(lockedBetsMapRef.current).length > 0;
+            const hadDraft = Object.keys(betsMapRef.current).length > 0;
+            if (hadLocked || hadDraft) {
+              setLastSpinBets(hadLocked ? lockedBetsMapRef.current : betsMapRef.current);
+            }
+            setBetsMap({});
+            setBetStack([]);
+            pendingSpinIdRef.current = null;
+            spinInFlightRef.current = true;
+            setActiveDrawer(null);
+            setShowResultPopup(false);
+            setActiveView('wide');
+            setSpinning(true);
+            setPendingResult(syncedSpin);
+            setSpinId((id) => id + 1);
+            dealerVoice.announceBetsClosed();
+          } else if (
+            state.roundPhase === 'RESULT' &&
+            state.activeSpin &&
+            !spinningRef.current &&
+            lastCompletedRoundRef.current !== state.activeSpin.roundNumber
+          ) {
+            lastCompletedRoundRef.current = state.activeSpin.roundNumber;
+            setRevealedPocket(state.activeSpin.winningPocket);
           }
         }
 
@@ -368,6 +458,45 @@ export default function App() {
     [betsMap]
   );
 
+  const lockedStake = useMemo(
+    () => Object.values(lockedBetsMap).reduce((sum, b) => sum + b.stake, 0),
+    [lockedBetsMap]
+  );
+
+  const combinedPlayerStake = totalStake + lockedStake;
+
+  const displayBetsMap = useMemo(() => {
+    const merged = {};
+    for (const [k, v] of Object.entries(lockedBetsMap)) {
+      merged[k] = { ...v };
+    }
+    for (const [k, v] of Object.entries(betsMap)) {
+      if (merged[k]) {
+        merged[k] = { ...v, stake: Number(merged[k].stake || 0) + Number(v.stake || 0) };
+      } else {
+        merged[k] = { ...v };
+      }
+    }
+    return merged;
+  }, [lockedBetsMap, betsMap]);
+
+  // Smooth local countdown ticker between 800ms server state polls
+  useEffect(() => {
+    const id = setInterval(() => {
+      setDisplayRemainingMs((prev) => Math.max(0, prev - 200));
+    }, 200);
+    return () => clearInterval(id);
+  }, []);
+
+  // Poll shared multiplayer table state continuously
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      loadData(usernameRef.current, true, true);
+    }, 800);
+    return () => clearInterval(id);
+  }, [loadData]);
+
   const handlePlaceBet = (betType, numbers) => {
     if (!bettingOpen) return;
     if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
@@ -452,20 +581,32 @@ export default function App() {
     setErrorMsg('');
   };
 
-  const handleManualSpin = async () => {
-    if (spinning || spinInFlightRef.current || sessionExpired || opsSessionRequired) return;
-    if ((isOperatorSession || gameState?.opsEnabled) && !walletReady) {
+  const handleLockRoundBet = useCallback(async () => {
+    if (
+      roundPhase !== 'BETTING' ||
+      spinningRef.current ||
+      betInFlightRef.current ||
+      sessionExpired ||
+      opsSessionRequired
+    ) {
+      return;
+    }
+    if ((isOperatorSession || gameStateRef.current?.opsEnabled) && !walletReady) {
       setErrorMsg('Wallet session is not ready.');
       return;
     }
-    if (gameState?.tableConfig && !gameState.tableConfig.tableOpen) {
+    if (gameStateRef.current?.tableConfig && !gameStateRef.current.tableConfig.tableOpen) {
       setErrorMsg('Table is currently closed for maintenance.');
       return;
     }
 
     const currentBets = Object.values(betsMapRef.current);
-    if ((isOperatorSession || gameState?.opsEnabled) && currentBets.length === 0) {
-      setErrorMsg('Place at least one bet before spinning.');
+    if (currentBets.length === 0) {
+      if (Object.keys(lockedBetsMapRef.current).length > 0) {
+        setErrorMsg('');
+      } else {
+        setErrorMsg('Place at least one bet on the table before locking.');
+      }
       return;
     }
 
@@ -473,25 +614,17 @@ export default function App() {
       pendingSpinIdRef.current =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
-          : `spin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          : `bet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     }
     const activeClientSpinId = pendingSpinIdRef.current;
 
-    spinInFlightRef.current = true;
+    betInFlightRef.current = true;
+    setBettingSubmitting(true);
     setActiveDrawer(null);
     setErrorMsg('');
-    setShowResultPopup(false);
-    setActiveView('wide');
-
-    if (currentBets.length > 0) {
-      setLastSpinBets(betsMapRef.current);
-    }
-
-    setSpinning(true);
-    dealerVoice.announceBetsClosed();
 
     try {
-      const res = await fetch(apiUrl('/api/game/spin'), {
+      const res = await fetch(apiUrl('/api/game/bet'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -517,45 +650,72 @@ export default function App() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        spinInFlightRef.current = false;
-        setSpinning(false);
         if (isSessionExpiredResponse(res.status, data)) {
           setSessionExpired(true);
           setWalletReady(false);
           pendingSpinIdRef.current = null;
-        } else {
-          if (res.status !== 502 && !data.retryable) {
-            // Business refusal (400 status: false) — do not keep retry tranid
-            pendingSpinIdRef.current = null;
-          }
-          loadData(usernameRef.current, false, true);
+        } else if (res.status !== 502 && !data.retryable) {
+          pendingSpinIdRef.current = null;
         }
-        setErrorMsg(data.message || 'Unable to place bet. Check limits or balance.');
+        setErrorMsg(data.message || 'Unable to lock bet for this round.');
+        loadData(usernameRef.current, true, true);
         return;
       }
+
       pendingSpinIdRef.current = null;
-      setPendingResult(data);
-      setSpinId((id) => id + 1);
+      const submittedDraft = { ...betsMapRef.current };
+      setLastSpinBets(submittedDraft);
+      setLockedBetsMap((prev) => {
+        const merged = { ...prev };
+        for (const [k, v] of Object.entries(submittedDraft)) {
+          merged[k] = merged[k]
+            ? { ...v, stake: Number(merged[k].stake || 0) + Number(v.stake || 0) }
+            : { ...v };
+        }
+        return merged;
+      });
+      setBetsMap({});
+      setBetStack([]);
+      if (data.updatedBalance !== undefined && data.updatedBalance !== null) {
+        setPlayer((prev) =>
+          prev
+            ? { ...prev, balance: data.updatedBalance }
+            : { username: usernameRef.current, displayName: usernameRef.current, balance: data.updatedBalance }
+        );
+      }
+      casinoAudio.playChipClick();
+      loadData(usernameRef.current, true, true);
     } catch {
-      // Network timeout — preserve pendingSpinIdRef so retry uses exact same tranid
-      spinInFlightRef.current = false;
-      setSpinning(false);
-      setErrorMsg('Table connection timed out. Retry Spin safely.');
-      loadData(usernameRef.current, false, true);
+      setErrorMsg('Connection interrupted while locking bet. Retry safely.');
+    } finally {
+      betInFlightRef.current = false;
+      setBettingSubmitting(false);
     }
-  };
+  }, [isOperatorSession, launchSession, loadData, opsSessionRequired, roundPhase, sessionExpired, sessionId, walletReady]);
+
+  // Auto-submit draft chips just before 15s round closes so players never miss a round
+  useEffect(() => {
+    if (roundPhase !== 'BETTING' || !bettingOpen) return;
+    if (displayRemainingMs > 1100 || displayRemainingMs <= 0) return;
+    const roundNum = gameState?.currentRoundNumber;
+    if (!roundNum || autoSubmittedRoundRef.current === roundNum) return;
+    if (Object.keys(betsMapRef.current).length === 0) return;
+
+    autoSubmittedRoundRef.current = roundNum;
+    handleLockRoundBet();
+  }, [bettingOpen, displayRemainingMs, gameState?.currentRoundNumber, handleLockRoundBet, roundPhase]);
 
   const handleSpinComplete = useCallback(() => {
     spinInFlightRef.current = false;
     setSpinning(false);
     const res = pendingResultRef.current;
     if (res) {
+      lastCompletedRoundRef.current = res.roundNumber;
       setLastResult(res);
       setRevealedPocket(res.winningPocket);
       setShowResultPopup(true);
-      setBetsMap({});
-      setBetStack([]);
-      // Authoritative balance update from backend (from 2052 credit-transfer message)
+      setLockedBetsMap({});
+      // Authoritative balance update from shared round settlement
       if (res.updatedBalance !== undefined && res.updatedBalance !== null) {
         setPlayer((prev) =>
           prev
@@ -748,6 +908,32 @@ export default function App() {
                 <span>{launchSession.username}</span>
               </div>
             )}
+            <div
+              className={`flex items-center gap-2 rounded-full border backdrop-blur-md px-3 py-1 shadow-lg ${
+                roundPhase === 'BETTING'
+                  ? countdownSec <= 4
+                    ? 'border-amber-400/75 bg-amber-950/75 text-amber-200 animate-pulse'
+                    : 'border-emerald-400/55 bg-emerald-950/65 text-emerald-200'
+                  : 'border-rose-400/60 bg-rose-950/70 text-rose-200'
+              }`}
+            >
+              <span className="font-mono-num text-[10px] sm:text-[11px] font-bold uppercase tracking-wider">
+                R#{gameState?.currentRoundNumber ?? 1}
+              </span>
+              <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider">
+                {roundPhase === 'BETTING'
+                  ? `BETS ${countdownSec}s`
+                  : roundPhase === 'SPINNING'
+                    ? 'SPINNING'
+                    : 'RESULT'}
+              </span>
+              {Number(gameState?.currentRoundPoolTotal ?? 0) > 0 && (
+                <span className="hidden md:inline font-mono-num text-[10px] text-amber-200/90 border-l border-white/20 pl-2">
+                  POOL {currencySymbol}{formatMoney(gameState.currentRoundPoolTotal)}
+                  {gameState?.currentRoundPlayerCount ? ` (${gameState.currentRoundPlayerCount}P)` : ''}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-black/60 backdrop-blur-md px-3 py-1 shadow-lg">
               <span className="hidden xs:inline sm:inline text-[10px] sm:text-[11px] font-semibold tracking-[0.14em] uppercase text-slate-200">
                 American Roulette
@@ -894,7 +1080,8 @@ export default function App() {
           </span>
           <span className="text-[#fde68a] font-semibold">
             BAL {currencySymbol}{formatMoney(player?.balance)}
-            {totalStake > 0 ? ` | BET ${currencySymbol}${formatMoney(totalStake)}` : ''}
+            {lockedStake > 0 ? ` | LOCKED ${currencySymbol}${formatMoney(lockedStake)}` : ''}
+            {totalStake > 0 ? ` | DRAFT ${currencySymbol}${formatMoney(totalStake)}` : ''}
           </span>
         </div>
 
@@ -913,9 +1100,14 @@ export default function App() {
           <span className="text-[10px] uppercase text-[#d4b064] font-semibold self-baseline mt-0.5">BALANCE</span>
           <span className="font-mono-num font-bold text-sm text-[#fff3c4] self-baseline mt-0.5">
             {currencySymbol}{formatMoney(player?.balance)}
+            {lockedStake > 0 ? (
+              <span className="ml-2 text-[11px] font-semibold text-emerald-300">
+                (LOCKED {currencySymbol}{formatMoney(lockedStake)})
+              </span>
+            ) : null}
             {totalStake > 0 ? (
               <span className="ml-2 text-[11px] font-semibold text-amber-300">
-                (BET {currencySymbol}{formatMoney(totalStake)})
+                ({lockedStake > 0 ? '+' : ''}DRAFT {currencySymbol}{formatMoney(totalStake)})
               </span>
             ) : null}
           </span>
@@ -924,7 +1116,7 @@ export default function App() {
         {/* CENTER 3D PERSPECTIVE BETTING FELT */}
         <div className="flex-1 min-h-0 flex items-center justify-center w-full max-w-[1320px] mx-auto">
           <BettingTable
-            betsMap={betsMap}
+            betsMap={displayBetsMap}
             onPlaceBet={handlePlaceBet}
             winningPocket={revealedPocket}
             disabled={!bettingOpen}
@@ -1040,26 +1232,39 @@ export default function App() {
             </button>
           </div>
 
-          {/* SPIN BUTTON: Centered Golden Royal centerpiece on mobile (< md), right-aligned emerald on desktop (md+) */}
+          {/* LOCK BET / LIVE ROUND BUTTON */}
           <button
             type="button"
-            onClick={handleManualSpin}
-            disabled={spinning || !walletReady}
+            onClick={handleLockRoundBet}
+            disabled={
+              spinning ||
+              roundPhase !== 'BETTING' ||
+              bettingSubmitting ||
+              !walletReady ||
+              totalStake === 0
+            }
             title={
               !walletReady
                 ? 'Connecting wallet...'
-                : spinning
-                  ? 'Wheel is spinning...'
-                  : 'Click to spin wheel'
+                : roundPhase !== 'BETTING' || spinning
+                  ? 'Round in progress — wait for next 15s round'
+                  : totalStake > 0
+                    ? `Lock bet (${currencySymbol}${formatMoney(totalStake)}) for Round #${gameState?.currentRoundNumber ?? 1}`
+                    : lockedStake > 0
+                      ? `Bet locked (${currencySymbol}${formatMoney(lockedStake)}) — waiting for ${countdownSec}s spin`
+                      : `Place chips on the table (${countdownSec}s left)`
             }
-            aria-label="Spin Wheel"
-            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${spinning
-              ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
-              : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
-              }`}
+            aria-label="Lock Bet for Shared Round"
+            className={`order-3 md:order-4 relative w-[52px] h-[52px] sm:w-14 sm:h-14 -my-1 md:my-0 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shrink-0 ${
+              spinning || roundPhase !== 'BETTING' || bettingSubmitting
+                ? 'border-[#fde68a]/70 bg-gradient-to-b from-[#3c2b10] via-[#241908] to-[#120c03] md:border-amber-400/60 md:from-[#253027] md:via-[#1b241d] md:to-[#111712] opacity-85 cursor-wait scale-95 shadow-[0_0_16px_rgba(234,179,8,0.35)]'
+                : totalStake === 0
+                  ? 'border-white/25 bg-[#161c18] text-slate-300 opacity-85'
+                  : 'border-[#fef08a] ring-2 ring-[#b47b1c]/80 md:ring-0 bg-gradient-to-b from-[#fff3b0] via-[#e2b043] to-[#8a5a12] shadow-[0_0_24px_rgba(234,179,8,0.65),inset_0_2px_5px_rgba(255,255,255,0.8)] md:border-[#86efac] md:from-[#34d027] md:via-[#1ea117] md:to-[#0f6b0c] md:shadow-[0_0_20px_rgba(34,197,94,0.65),inset_0_2px_4px_rgba(255,255,255,0.45)] hover:scale-105 hover:brightness-110 active:scale-95'
+            }`}
           >
-            <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
-              {spinning ? (
+            {spinning || bettingSubmitting ? (
+              <svg viewBox="0 0 48 48" className="w-4 h-4 sm:w-5 sm:h-5">
                 <path
                   d="M24 8 A16 16 0 1 1 10.5 32.5"
                   fill="none"
@@ -1068,20 +1273,30 @@ export default function App() {
                   strokeLinecap="round"
                   className="animate-spin origin-center"
                 />
-              ) : (
-                <polygon
-                  points="16,10 38,24 16,38"
-                  className="fill-[#241503] md:fill-white drop-shadow-[0_1px_1px_rgba(255,248,200,0.45)] md:drop-shadow-none"
-                />
-              )}
-            </svg>
+              </svg>
+            ) : (
+              <span className="font-mono-num text-xs sm:text-sm font-extrabold leading-none">
+                {roundPhase === 'BETTING' ? `${countdownSec}s` : '•'}
+              </span>
+            )}
             <span
-              className={`font-display md:font-sans text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${spinning
-                ? 'text-[#fde68a]'
-                : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
-                }`}
+              className={`font-display md:font-sans text-[8px] sm:text-[9px] font-extrabold tracking-wider uppercase leading-none mt-0.5 ${
+                spinning || roundPhase !== 'BETTING'
+                  ? 'text-[#fde68a]'
+                  : totalStake === 0
+                    ? 'text-emerald-300'
+                    : 'text-[#241503] md:text-white drop-shadow-[0_1px_0_rgba(255,248,210,0.55)] md:drop-shadow'
+              }`}
             >
-              {spinning ? 'LIVE' : 'SPIN'}
+              {spinning || roundPhase !== 'BETTING'
+                ? 'LIVE'
+                : bettingSubmitting
+                  ? 'WAIT'
+                  : totalStake > 0
+                    ? 'BET'
+                    : lockedStake > 0
+                      ? 'LOCKED'
+                      : 'WAIT'}
             </span>
           </button>
 

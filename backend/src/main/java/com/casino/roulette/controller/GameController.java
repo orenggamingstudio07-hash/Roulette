@@ -20,8 +20,11 @@ public class GameController {
     }
 
     @GetMapping("/state")
-    public GameStateResponse getState() {
-        return gameService.getGameState();
+    public GameStateResponse getState(
+            @RequestParam(required = false) String username,
+            @RequestParam(required = false) String partnerCode
+    ) {
+        return gameService.getGameState(username, partnerCode);
     }
 
     @PostMapping("/session/boot")
@@ -43,6 +46,14 @@ public class GameController {
     @PostMapping("/player/{username}/topup")
     public PlayerDto topUp(@PathVariable String username, @Valid @RequestBody TopUpRequest request) {
         return gameService.topUpPlayer(username, request);
+    }
+
+    @PostMapping("/bet")
+    public PlaceRoundBetResponse placeRoundBet(
+            @Valid @RequestBody SpinRequest request,
+            @RequestHeader(value = "x-idempotency-key", required = false) String idempotencyKey
+    ) {
+        return gameService.placeRoundBet(request, idempotencyKey);
     }
 
     @PostMapping("/spin")
