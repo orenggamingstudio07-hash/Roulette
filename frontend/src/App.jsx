@@ -900,6 +900,114 @@ export default function App() {
           </div>
         </div>
 
+        {/* PROMINENT STAGE ROUND COUNTDOWN TIMER (Top-Left below logo) */}
+        {(() => {
+          const phaseDuration =
+            roundPhase === 'BETTING' ? 15000 : roundPhase === 'SPINNING' ? 9000 : 3500;
+          const pct = Math.max(0, Math.min(1, Number(displayRemainingMs ?? 0) / phaseDuration));
+          const r = 21;
+          const circ = 2 * Math.PI * r;
+          const dashOffset = circ * (1 - pct);
+          const urgent = roundPhase === 'BETTING' && countdownSec <= 4;
+          const strokeColor =
+            roundPhase !== 'BETTING'
+              ? '#fbbf24'
+              : urgent
+                ? '#f43f5e'
+                : '#22c55e';
+
+          return (
+            <div
+              className={`pointer-events-none absolute top-14 sm:top-[76px] left-3 sm:left-6 z-30 flex items-center gap-2.5 sm:gap-3 rounded-2xl border backdrop-blur-md px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.8)] ${
+                urgent
+                  ? 'border-rose-400/70 bg-rose-950/75'
+                  : roundPhase === 'BETTING'
+                    ? 'border-[#cfa854]/60 bg-black/70'
+                    : 'border-amber-400/60 bg-black/75'
+              }`}
+            >
+              <div className="relative w-11 h-11 sm:w-[54px] sm:h-[54px] shrink-0 flex items-center justify-center">
+                <svg viewBox="0 0 52 52" className="w-full h-full -rotate-90">
+                  <circle
+                    cx="26"
+                    cy="26"
+                    r={r}
+                    fill="rgba(0,0,0,0.45)"
+                    stroke="rgba(255,255,255,0.14)"
+                    strokeWidth="4"
+                  />
+                  <circle
+                    cx="26"
+                    cy="26"
+                    r={r}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeDasharray={circ}
+                    strokeDashoffset={dashOffset}
+                    style={{ transition: 'stroke-dashoffset 180ms linear, stroke 200ms ease' }}
+                  />
+                </svg>
+                <span
+                  className={`absolute font-mono-num font-extrabold text-sm sm:text-base leading-none ${
+                    urgent
+                      ? 'text-rose-200 animate-pulse'
+                      : roundPhase === 'BETTING'
+                        ? 'text-white'
+                        : 'text-amber-300'
+                  }`}
+                >
+                  {countdownSec}s
+                </span>
+              </div>
+
+              <div className="min-w-[84px] sm:min-w-[126px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-num text-[10px] sm:text-[11px] font-bold tracking-wider text-[#fde68a] uppercase">
+                    Round #{gameState?.currentRoundNumber ?? 1}
+                  </span>
+                </div>
+                <p
+                  className={`text-[11px] sm:text-xs font-extrabold tracking-wider uppercase leading-tight mt-0.5 ${
+                    urgent
+                      ? 'text-rose-300'
+                      : roundPhase === 'BETTING'
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                  }`}
+                >
+                  {roundPhase === 'BETTING'
+                    ? urgent
+                      ? 'Closing Soon'
+                      : 'Place Bets'
+                    : roundPhase === 'SPINNING'
+                      ? 'No More Bets'
+                      : `Winner ${revealedPocket || latestNum}`}
+                </p>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      urgent
+                        ? 'bg-rose-500'
+                        : roundPhase === 'BETTING'
+                          ? 'bg-emerald-400'
+                          : 'bg-amber-400'
+                    }`}
+                    style={{ width: `${Math.round(pct * 100)}%` }}
+                  />
+                </div>
+                {(Number(gameState?.currentRoundPoolTotal ?? 0) > 0 || lockedStake > 0) && (
+                  <p className="mt-1 font-mono-num text-[9px] sm:text-[10px] text-slate-200 leading-none">
+                    Pool {currencySymbol}{formatMoney(gameState?.currentRoundPoolTotal ?? 0)}
+                    {gameState?.currentRoundPlayerCount ? ` · ${gameState.currentRoundPlayerCount}P` : ''}
+                  </p>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* TOP-RIGHT HUD PILL + HOT/COLD GLASS PANEL */}
         <div className="absolute top-2.5 right-2.5 sm:right-5 z-30 flex flex-col items-end gap-1.5">
           <div className="flex items-center gap-2">
