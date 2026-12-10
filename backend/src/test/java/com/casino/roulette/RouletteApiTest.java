@@ -230,6 +230,21 @@ class RouletteApiTest {
             var hist2 = gameService.getBetHistory("multi_player_two", null, sess2, 10);
             assertEquals(1, hist2.size());
             assertEquals(bet2.roundNumber(), hist2.get(0).roundNumber());
+
+            // Verify that even if zero bets are placed after a countdown, the wheel still spins & resolves a round
+            TableConfig tcNext = tableConfigRepository.findById(TableConfig.SINGLETON_ID).orElseThrow();
+            tcNext.setSpinStartedAt(null);
+            tcNext.setLastSpinRoundId(null);
+            tcNext.setBettingStartedAt(java.time.Instant.now().minusSeconds(20));
+            tcNext.setActiveRoundNumber(spinRoundRepository.findMaxRoundNumber() + 1L);
+            tableConfigRepository.save(tcNext);
+
+            var idleSpinState = gameService.getGameState("vip_player", null);
+            assertEquals("SPINNING", idleSpinState.roundPhase());
+            assertNotNull(idleSpinState.activeSpin());
+            assertEquals(BigDecimal.ZERO.setScale(2), idleSpinState.activeSpin().totalStake());
+            assertEquals(BigDecimal.ZERO.setScale(2), idleSpinState.activeSpin().totalPayout());
+            assertNull(idleSpinState.mySpinResult());
         } finally {
             adminService.updateHouseProfitConfig(new HouseProfitUpdateRequest(
                     false,

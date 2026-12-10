@@ -141,17 +141,6 @@ public class GameService {
                     : spinRoundRepository.findMaxRoundNumber() + 1L;
             List<RoundEntry> pending = roundEntryRepository.findByRoundNumberAndStatusOrderByCreatedAtAsc(roundToResolve, "PENDING");
 
-            if (pending.isEmpty()) {
-                if (!forceResolveIfPending) {
-                    // Restart 15s countdown for the current round when no player placed a bet.
-                    config.setBettingStartedAt(now);
-                    config.setActiveRoundNumber(roundToResolve);
-                    config.setUpdatedAt(now);
-                    tableConfigRepository.save(config);
-                }
-                return false;
-            }
-
             settlingRoundNumber = roundToResolve;
             entriesToResolve = pending;
             snapshotConfig = config;
@@ -598,12 +587,16 @@ public class GameService {
                 .filter(GameService::hasText)
                 .distinct()
                 .toList();
-        String playerSummary = distinctUsers.size() == 1
-                ? distinctUsers.get(0)
-                : distinctUsers.size() + " players (" + String.join(", ", distinctUsers.stream().limit(3).toList()) + ")";
-        String sessionSummary = entries.size() == 1
-                ? entries.get(0).getSessionId()
-                : "shared-rnd-" + roundNumber;
+        String playerSummary = distinctUsers.isEmpty()
+                ? "Table Spin (No Bets)"
+                : distinctUsers.size() == 1
+                        ? distinctUsers.get(0)
+                        : distinctUsers.size() + " players (" + String.join(", ", distinctUsers.stream().limit(3).toList()) + ")";
+        String sessionSummary = entries.isEmpty()
+                ? "table-rnd-" + roundNumber
+                : entries.size() == 1
+                        ? entries.get(0).getSessionId()
+                        : "shared-rnd-" + roundNumber;
 
         SpinRound spinRound = new SpinRound();
         spinRound.setRoundNumber(roundNumber);

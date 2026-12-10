@@ -116,13 +116,14 @@ public class AdminService {
             if (r.getWinningPocket() != null) {
                 pocketCounts.merge(r.getWinningPocket(), 1L, Long::sum);
             }
+            BigDecimal roundBet = r.getTotalBetAmount() != null ? r.getTotalBetAmount() : BigDecimal.ZERO;
             BigDecimal roundPayout = r.getTotalPayoutAmount() != null ? r.getTotalPayoutAmount() : BigDecimal.ZERO;
             if (roundPayout.compareTo(BigDecimal.ZERO) > 0) {
                 winningSpins++;
                 if (roundPayout.compareTo(biggestWinPayout) > 0) {
                     biggestWinPayout = roundPayout.setScale(2, RoundingMode.HALF_UP);
                 }
-            } else {
+            } else if (roundBet.compareTo(BigDecimal.ZERO) > 0) {
                 losingSpins++;
             }
 
